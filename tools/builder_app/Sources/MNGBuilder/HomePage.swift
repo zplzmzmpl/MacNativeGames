@@ -351,7 +351,7 @@ struct GameCard: View {
 
 /// What can be done with a built game: the fastest update that fits (or a full build), its pages; the update's progress.
 /// What a built game's case back shows, kept per app (scheme A, user 2026-11-17): the Cover Flow draws the back, its
-/// reflection, and lays the live one on top, three views that must show the same start status, switches and check.
+/// reflection, and lays the live one on top, three views that must show the same start status and switches.
 @MainActor final class GameCardState: ObservableObject {
     private static var cards: [String: GameCardState] = [:]
     static func of(_ app: String) -> GameCardState {
@@ -362,9 +362,6 @@ struct GameCard: View {
     }
     @Published var gpu = "checking"   // MetalFX frame interpolation on this GPU (Tears of the Kingdom, Breath of the Wild)
     @Published var startStatus = ""
-    @Published var shaderLine = ""          // the Check shaders result, in words (tools/builder_jobs/shaders.py)
-    @Published var shaderUpdate = false     // the newest list adds something: the Update shaders button shows
-    @Published var checkingShaders = false
     @Published var saver: GameActions.MemorySaver?         // 开启省内存模式 (tools/builder_jobs/memory_saver.py)
     @Published var diagnostics: GameActions.MemorySaver?   // 诊断模式 (the same module, its 'diagnostics' switch)
     @Published var saverNote = ""
@@ -399,7 +396,7 @@ struct GameCard: View {
     }
 }
 
-/// A built game's actions, on its case's back (scheme A): start, the switches, its update, the shader check, and the
+/// A built game's actions, on its case's back (scheme A): start, the switches, its update, and the
 /// buttons of its pages, which open under the Cover Flow (`section`).
 struct GameActions: View {
     @EnvironmentObject var model: Model
@@ -435,9 +432,6 @@ struct GameActions: View {
     private var gpu: String { get { state.gpu } nonmutating set { state.gpu = newValue } }
     private var updatingThisGame: Bool { model.jobRunning && model.updating == app.app }
     private var startStatus: String { get { state.startStatus } nonmutating set { state.startStatus = newValue } }
-    private var shaderLine: String { get { state.shaderLine } nonmutating set { state.shaderLine = newValue } }
-    private var shaderUpdate: Bool { get { state.shaderUpdate } nonmutating set { state.shaderUpdate = newValue } }
-    private var checkingShaders: Bool { get { state.checkingShaders } nonmutating set { state.checkingShaders = newValue } }
     private var saver: MemorySaver? { get { state.saver } nonmutating set { state.saver = newValue } }
     private var diagnostics: MemorySaver? { get { state.diagnostics } nonmutating set { state.diagnostics = newValue } }
     private var saverNote: String { get { state.saverNote } nonmutating set { state.saverNote = newValue } }
@@ -475,23 +469,6 @@ struct GameActions: View {
     /// Tears of the Kingdom and Breath of the Wild start through the Settings page's Play (tab_settings.play): the choices
     /// only Play passes (the 16x ground) go with it, and interpolation waits for the GPU check. The others open as apps.
     private var startsWithSettings: Bool { Model.pages(app.game).contains("settings") }
-
-    /// What the game's newest list adds to this app (tools/builder_jobs shaders: nothing is changed).
-    private func checkShaders() async {
-        checkingShaders = true; shaderUpdate = false
-        defer { checkingShaders = false }
-        do {
-            let data = try await Job.collect(["shaders", "--app", app.app])
-            let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-            if object?["ok"] as? Bool == true, let r = object?["result"] as? [String: Any] {
-                shaderLine = r["line"] as? String ?? ""; shaderUpdate = r["can_update"] as? Bool ?? false
-            } else {
-                shaderLine = object?["error"] as? String ?? String(decoding: data, as: UTF8.self)
-            }
-        } catch {
-            shaderLine = error.localizedDescription
-        }
-    }
 
     /// The big green start (user 2026-11-12); Return on the turned-over case. Opened, it sits in the bottom-right corner
     /// (user 2026-11-17: "启动游戏按钮 放在 黑色背景 右下角"); on the narrow back, first under the version.
@@ -584,19 +561,6 @@ struct GameActions: View {
                     Button { model.updateShaders(app) } label: { Text(T.fillShaders).frame(maxWidth: buttonWidth) }
                         .buttonStyle(.borderedProminent).disabled(busy)
                     Text(T.quickApp).font(.caption2).foregroundStyle(.secondary)
-                }
-                if Model.shaderGames.contains(app.game ?? "") {   // only the shaders and pipelines, from the newest list (user 2026-11-13)
-                    HStack(spacing: 6) {
-                        Button { Task { await checkShaders() } } label: { Text(T.checkShaders).frame(maxWidth: buttonWidth) }
-                            .disabled(checkingShaders || busy)
-                        if shaderUpdate {
-                            Button(T.updateShaders) { shaderUpdate = false; shaderLine = ""; model.updateShaders(app) }
-                                .buttonStyle(.borderedProminent).disabled(busy)
-                        }
-                        if checkingShaders { ProgressView().controlSize(.mini) }
-                    }
-                    let said = checkingShaders ? T.checkingShaders : shaderLine
-                    if !said.isEmpty { Text(said).font(.caption2).foregroundStyle(.secondary) }
                 }
                 if model.pageApps.contains(where: { $0.app == app.app }) {   // the pages serve these games only
                     // three a row: the opened case's tray is one case wide (user 2026-11-19, "快…" cut off in six)

@@ -133,9 +133,6 @@ enum T {
     }
     static let updatedOK = s("Updated. The game was opened.", "更新完成，已打开游戏。")
     static let shadersDone = s("Shaders and pipelines updated.", "着色器和管线更新完成。")
-    static let checkShaders = s("Check shaders", "检查着色器")
-    static let checkingShaders = s("Downloading the newest shader list…", "正在下载最新的着色器清单…")
-    static let updateShaders = s("Update shaders", "更新着色器")
     static let quickStart = s("Quick start", "快速启动")   // the card's button and the Build page's switch: one function
     static let quickStartHelp = s("Packs in minutes with the title menu's shaders and every compute, tile-read and mesh pipeline. The rest are translated when the game first uses them, so the first trip into the world is slow; Fill in shaders on the game's card makes it a full app later. A quick app always starts with every diagnostic on (game log, long frames, per-frame record, pipelines), in a run folder under Logs/MacNativeGames/diagnostics.",
                                   "几分钟就打好：带标题菜单的着色器和全部计算、读帧缓冲、网格管线。其余着色器在游戏第一次用到时现场翻译，所以第一次进世界会很慢；之后在游戏卡片上点“补全着色器”变成完整版。快速版启动时总是带全部诊断（游戏日志、长帧、逐帧记录、管线），记录在 Logs/MacNativeGames/diagnostics 下每局一个目录。")
