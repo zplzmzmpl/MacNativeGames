@@ -4020,7 +4020,16 @@ static void function_cache_set(int on);   // below, with function_cache_on
 /* Tears of the Kingdom 1.4.3's "4K, MetalFX to 5K" picture preset (game_patches_v143.c, PR #2240): set as a flag by
    that runtime, read by output_upscale; 0 in every other game, which never sets it. */
 static _Atomic int g_mfx_5k_output;
+/* A/B control for skipping snapshots on read-only stencil-test draws. */
+static _Atomic int g_dsnap_skip_ro = 1;
+static _Atomic unsigned long long g_dsnap_ro_skips;
 void dm_gfx_set_flag(const char *name, int v) {
+    if (!strcmp(name, "dsnap_skip_ro")) {
+        atomic_store_explicit(&g_dsnap_skip_ro, v != 0, memory_order_relaxed);
+        MLOG("[dsnap] skip read-only snapshots=%d (skipped so far %llu)", v != 0,
+             atomic_load_explicit(&g_dsnap_ro_skips, memory_order_relaxed));
+        return;
+    }
     if (!strcmp(name, "mfx_5k_output")) { atomic_store(&g_mfx_5k_output, v != 0); return; }
     if (!strcmp(name,"heap_reuse")) { atomic_store(&g_rt_heap_on,v!=0); retire_idle_kick(); MLOG("[heap-reuse] enabled=%d",v!=0); return; }
     if (!strcmp(name,"record_compact")) { extern void nvn_record_compact_set(int) __attribute__((weak_import)); if(nvn_record_compact_set)nvn_record_compact_set(v); MLOG("[record-compact] enabled=%d",v!=0); return; }
@@ -15618,6 +15627,17 @@ static int draw_att_reads(NvProg *pr, uint64_t out[ATT_READS_MAX]) {
     return n;
 }
 static int dsnap_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("TOTK_DEPTH_SNAP"); on = !(e && !strcmp(e, "0")); } return on; }
+/* Stencil tests with zero write masks or KEEP on both faces leave the attachment read-only.
+   The normal att_unstored_read path handles writes from earlier draws. */
+static int dsnap_draw_writes(int skip_ro) {
+    if (S.ds.dw) return 1;
+    if (!S.ds.st) return 0;
+    if (!skip_ro) return 1;
+    if (!(S.st_wmask[0] | S.st_wmask[1])) return 0;
+    const int keep = NVN_STENCIL_OP_KEEP;
+    return S.ds.fail_f != keep || S.ds.zfail_f != keep || S.ds.zpass_f != keep ||
+           S.ds.fail_b != keep || S.ds.zfail_b != keep || S.ds.zpass_b != keep;
+}
 static void dsnap_clear(void) { if (g_dsnap_ser) { g_dsnap_ser = 0; args_dirty_all(); } }
 /* The draw about to be encoded writes depth / stencil and samples its pass's depth attachment d: end the pass, copy the
    attachment and let the draw's slots read the copy. Returns 0 when no copy can be made (the attachment is read directly). */
@@ -18301,8 +18321,17 @@ static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
     // TOTK: the draw samples an attachment whose pixels are still only in tile memory: store them first (att_unstored_read).
     // Not in the second half of a fused pass: it reads the first half's pixels from tile memory by construction (fz_p2_draw).
     uint64_t att_rs[ATT_READS_MAX]; int att_n = att_store_on() ? draw_att_reads(pr, att_rs) : 0;
-    if (dsnap_on() && att_n && R.has_rt && R.rt.depth && (S.ds.dw || S.ds.st) && has_ser(att_rs, att_n, R.rt.depth->serial)) { if (!dsnap_prepare(R.rt.depth)) dsnap_clear(); }
-    else dsnap_clear();
+    int ds_reads_att = dsnap_on() && att_n && R.has_rt && R.rt.depth && has_ser(att_rs, att_n, R.rt.depth->serial);
+    int skip_ro = ds_reads_att && atomic_load_explicit(&g_dsnap_skip_ro, memory_order_relaxed);
+    if (ds_reads_att && dsnap_draw_writes(skip_ro)) {
+        if (!dsnap_prepare(R.rt.depth)) dsnap_clear();
+    } else {
+        if (skip_ro && S.ds.st) {
+            unsigned long long skips = atomic_fetch_add_explicit(&g_dsnap_ro_skips, 1, memory_order_relaxed) + 1;
+            if (skips % 1000 == 0) MLOG("[dsnap] avoided %llu full-depth copies for stencil-test-only draws", skips);
+        }
+        dsnap_clear();
+    }
 #if !defined(GAME_BOTW) && !defined(GAME_NS2)   /* TOTK: the colour snapshot (csnap) */
     csnap_draw(pr, att_rs, &att_n);   // a read of its own colour target off the fragment's pixel reads a copy
     int cs_tid = g_csnap_tid; uint64_t cs_ser = g_csnap_ser;   // the copy this draw reads (0: none)
@@ -20516,6 +20545,7 @@ static void present_pipeline(MTLPixelFormat format, BOOL hdrSource) {
     if (!g_blit_pso || g_blit_fmt != format || g_blit_hdr_source!=hdrAvailable) {
         g_blit_hdr_source=hdrAvailable;g_blit_hdr_pso=nil;
         if(getenv("TOTK_HDR") || getenv("TOTK_HDR_CONTROL"))MLOG("[hdr] presentation: format %lu, HDR shader %s, supported %d",(unsigned long)format,hdrAvailable?"on":"off",totk_hdr_available());
+        MLOG("present: box downscale %s", present_box_on() ? "on" : "off (TOTK_PRESENT_BOX=0)");
         NSString *source=totk_hdr_present_source(format,hdrAvailable);
         NSError *e = nil;
         id<MTLLibrary> lib = mtl_counted_library(g_dev, source, hdrAvailable?totk_precise_opts():nil, &e);
