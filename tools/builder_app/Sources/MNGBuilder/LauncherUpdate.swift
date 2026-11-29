@@ -3,7 +3,7 @@ import SwiftUI
 
 /// MNG Launcher replaces itself with a newer release and opens it again (user 2026-11-18: "点一下就自动下载、替换、重开"的
 /// 真正更新按钮, "放在 右上角，有更新 才显示（测试时候例外）"; until then the version label only linked to the disk image).
-/// The window holds no rule: launcher_update.py (in the signed app's Resources beside source_updates.py; in a checkout
+/// The window holds no rule: launcher_update.py (in the signed app's Resources beside launcher_releases.py; in a checkout
 /// tools/builder_app) downloads the release, takes it only when it is this Launcher's own newer release (code signature,
 /// notarization) and starts the script that swaps the two once this process has quit. It prints one JSON object a line:
 /// found, download, verify, install, error.
@@ -126,12 +126,19 @@ struct LauncherUpdateButton: View {
         if let version = model.launcherUpdateOffer {
             switch model.launcherUpdate {
             case .idle, .failed:
-                Button { model.updateLauncher() } label: {
+                Button {
+                    if let release = model.newerLauncher {
+                        model.launcherNotesPanel = .available(release)
+                    } else {
+                        model.updateLauncher()
+                    }
+                } label: {
                     Label(T.updateTo(version), systemImage: "arrow.down.circle.fill")
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(model.launcherUpdateBlocked)
-                .help(model.launcherUpdateBlocked ? T.updateBlocked : T.updateHelp)
+                .disabled(model.newerLauncher == nil && model.launcherUpdateBlocked)
+                .help(model.newerLauncher != nil ? T.whatsNew :
+                      model.launcherUpdateBlocked ? T.updateBlocked : T.updateHelp)
                 .accessibilityIdentifier("launcher-update")
             case .starting, .downloading, .verifying, .installing:
                 HStack(spacing: 8) {

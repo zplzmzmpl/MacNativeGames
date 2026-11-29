@@ -35,7 +35,9 @@ final class Model: ObservableObject {
     @Published var installed: [InstalledReport.App] = []
     @Published var installedLoaded = false   // the first scan finished: until then no game is shown as missing
     @Published var installedError: String?   // why the last scan failed (the home page shows it)
-    @Published var newerLauncher: (version: String, url: URL)?   // a newer MNG Launcher release (the version label turns blue)
+    @Published var newerLauncher: LauncherRelease?
+    @Published var launcherNotesPanel: LauncherNotesPanel?
+    let installedLauncherNotes = LauncherReleaseNotes.installed(in: .main)
     // The Launcher replacing itself with that release (LauncherUpdate.swift: the button at the home page's top right)
     @Published var launcherUpdate: LauncherUpdate.Phase = .idle
     @Published var launcherUpdateManual: URL?   // where a person downloads it instead, offered when the update failed
@@ -151,18 +153,17 @@ final class Model: ObservableObject {
 
     /// The newest MNG Launcher release the home page's read of the release list found (launcher_releases.check keeps it in
     /// update-check.json), when it is newer than this one. Only a release has updates: a build from a checkout says nothing.
-    static func newerLauncher(than own: String) -> (version: String, url: URL)? {
+    static func newerLauncher(than own: String) -> LauncherRelease? {
+        struct UpdateCheck: Decodable { let launcher: LauncherRelease? }
         guard Paths.isRelease,
               let data = try? Data(contentsOf: Paths.support.appendingPathComponent("sources/update-check.json")),
-              let state = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let found = state["launcher"] as? [String: Any], let version = found["version"] as? String,
-              let url = URL(string: found["url"] as? String ?? ""), url.scheme == "https",
-              launcherHosts.contains(url.host ?? ""),
-              version.compare(own, options: .numeric) == .orderedDescending else { return nil }
-        return (version, url)
+              let release = (try? JSONDecoder().decode(UpdateCheck.self, from: data))?.launcher,
+              release.url.scheme == "https", launcherHosts.contains(release.url.host ?? ""),
+              release.version.compare(own, options: .numeric) == .orderedDescending else { return nil }
+        return release
     }
 
-    /// Where the label's click may go (launcher_releases.LAUNCHER_HOSTS): the disk image on
+    /// Where a manual download may go (launcher_releases.LAUNCHER_HOSTS): the disk image on
     /// GitHub, as the website's Download button links it, or the website; any other address opens nothing.
     static let launcherHosts: Set<String> = ["github.com", "mac-native-games.com", "www.mac-native-games.com"]
 

@@ -11,6 +11,16 @@ struct BuilderApp: App {
             ContentView()
                 .frame(minWidth: 640, minHeight: 620)
                 .overlay(alignment: .bottomTrailing) { VersionLabel() }
+                .sheet(item: $model.launcherNotesPanel) { panel in
+                    WhatsNewSheet(panel: panel)
+                }
+                .task {
+                    if let notes = model.installedLauncherNotes,
+                       notes.version != UserDefaults.standard.string(forKey: LauncherReleaseNotes.acknowledgedVersionKey),
+                       model.launcherNotesPanel == nil {
+                        model.launcherNotesPanel = .installed(notes)
+                    }
+                }
                 .environmentObject(model)   // after the overlay: the version label reads the model too
         }
         .windowResizability(.contentMinSize)
@@ -26,30 +36,30 @@ struct VersionLabel: View {
     var body: some View {
         let version = info["CFBundleShortVersionString"] as? String ?? "?"
         let commit = (info["MNGSourceCommit"] as? String).map { String($0.prefix(8)) } ?? "?"
-        // a newer Launcher is out: the label turns blue and its click downloads it (a player had no other way to know)
-        if let newer = model.newerLauncher {
-            Button { NSWorkspace.shared.open(newer.url) } label: {
-                Label(T.versionNewer(version, newer.version), systemImage: "arrow.down.circle.fill")
-                    .font(.caption2.monospacedDigit()).foregroundStyle(.white)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Color.accentColor, in: Capsule())
-                    .contentShape(Capsule())
+        Group {
+            if let notes = model.installedLauncherNotes {
+                Button {
+                    model.launcherNotesPanel = .installed(notes)
+                } label: {
+                    versionBadge(T.version(version))
+                }
+                .buttonStyle(.plain)
+                .help("\(T.whatsNew) · \(T.versionHelp(commit))")
+            } else {
+                versionBadge(Paths.isRelease ? T.version(version) : T.devVersion(commit))
+                    .help(T.versionHelp(commit))
             }
-            .buttonStyle(.plain)
-            .padding(8)
-            .help(T.versionNewerHelp)
-            .accessibilityIdentifier("launcher-version")
-        } else {
-        // Only a release has a version (user 2026-11-17: "版本号 不对？？？" — a Launcher built from a checkout said
-        // 1.0.0); one built here says it is a development build and of which commit.
-        Text(Paths.isRelease ? T.version(version) : T.devVersion(commit))
+        }
+        .padding(8)
+        .accessibilityIdentifier("launcher-version")
+    }
+
+    private func versionBadge(_ text: String) -> some View {
+        Text(text)
             .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(.regularMaterial, in: Capsule())
-            .padding(8)
-            .help(T.versionHelp(commit))
-            .accessibilityIdentifier("launcher-version")
-        }
+            .contentShape(Capsule())
     }
 }
 

@@ -37,10 +37,9 @@ enum T {
     /// The Launcher's version, bottom right of the window (user 2026-11-17: "launcher 右下角 显示 版本号").
     static func version(_ v: String) -> String { "MNG Launcher \(v)" }
     static func devVersion(_ commit: String) -> String { zh ? "MNG Launcher 开发版 · \(commit)" : "MNG Launcher development build · \(commit)" }
-    static func versionNewer(_ v: String, _ newer: String) -> String {
-        zh ? "MNG Launcher \(v) · 可更新到 \(newer)" : "MNG Launcher \(v) · \(newer) is out"
-    }
-    static let versionNewerHelp = s("Downloads the new MNG Launcher", "下载新版 MNG Launcher")
+    static let whatsNew = s("What’s New", "更新说明")
+    static let notesUnavailable = s("Update notes are unavailable for this release.", "这个版本暂无更新说明。")
+    static let closeWhatsNew = s("Close", "关闭")
     // The update button at the home page's top right (LauncherUpdate.swift; user 2026-11-18: "点一下就自动下载、替换、重开")
     static func updateTo(_ v: String) -> String {
         v.isEmpty ? s("Update MNG Launcher", "更新 MNG Launcher") : (zh ? "更新到 \(v)" : "Update to \(v)")

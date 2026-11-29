@@ -43,17 +43,16 @@ Every job a Launcher runs, an express update too, uses the source that Launcher 
 (`Code: <commit> (the code this Launcher carries)`). New code reaches players only in a new Launcher (user 2026-11-20).
 From 1.0.2 to 1.1.1 a Launcher also downloaded signed source releases (tag `source-*`) and built with the newest; that
 is gone from the Launcher after 1.1.1. The home page still reads the release list at most once in ten minutes, only for
-the newest `launcher-v*` release (the version label turns blue, the update button below); GitHub is asked with the
+the newest `launcher-v*` release (shown on the update button below). GitHub is asked with the
 User-Agent `MNG-Launcher` and nothing about the player.
 
 ### The Launcher updates itself (the button at the top right)
 
-A new Launcher once had to be downloaded and dragged into Applications, and the only sign of one was the version label
-turning blue (its click downloads the disk image). A Launcher with the update button does it in one click:
+A new Launcher can be installed from its update button after reviewing its release notes.
 
-- **The button.** At the home page's top right, only while a newer `launcher-v*` release is out (the same read of the
-  release list as above, no other request). It is off while a build or a game's update runs: those use the Python
-  inside the app.
+- **The button.** At the home page's top right, a newer `launcher-v*` release opens its What's New panel. The panel
+  offers a download link and an Update button. Installing is disabled while a build or a game's update uses the
+  Python inside the app.
 - **What a click does.** `launcher_update.py` (the Launcher's own repository), shipped inside the signed app beside
   `launcher_releases.py`, downloads the release's `MNG-Launcher-<version>-macOS-arm64.zip` from GitHub, unpacks it and
   takes the app only when all of this holds: the archive is the size the release list names and holds the app alone (no
@@ -69,6 +68,9 @@ turning blue (its click downloads the disk image). A Launcher with the update bu
   offers the plain download. Nothing was changed.
 - **A first time by hand.** A Launcher from before the button (1.0.6 and older) has no updater: it is replaced once the
   old way.
+
+The first time an installed version opens, its What's New panel reads `whats-new.json` from the app bundle. Click the
+version in the bottom-right corner to read those notes again.
 
 For tests, `MNG_LAUNCHER_UPDATE_TEST` in the Launcher's environment shows the button without a newer release and lets
 the same version be installed again: `1` reads the Launcher's own release list, an address

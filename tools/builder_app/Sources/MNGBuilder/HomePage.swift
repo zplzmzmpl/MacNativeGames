@@ -80,8 +80,6 @@ struct HomePage: View {
                         Text(T.homeSubtitle).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    // a newer MNG Launcher: one click downloads it, puts it in this one's place and opens it again
-                    // (LauncherUpdate.swift; user 2026-11-18: "放在 右上角，有更新 才显示")
                     LauncherUpdateButton()
                 }
                 LauncherUpdateFailure()   // why the update did not happen, with the plain download
