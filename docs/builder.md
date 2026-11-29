@@ -10,8 +10,7 @@ change the models: how they are laid out and the rules every change keeps.
 ## What it is not
 
 - **It ships nothing of the game, and no mod.** Every mod is one the player adds; the models check it, order it and
-  install it. There are no built-in cheats or gameplay changes: the game's logic stays as it is
-  ([CONTRIBUTING](../CONTRIBUTING.md)), and a player who wants a cheat adds it as a mod.
+  install it. Cheats and gameplay changes come from mods the player chooses to add.
 - **It does not do the repository's work a second way.** A build is `build_app.py` (MNG Launcher's build job). Mods are
   validated and installed by `games/totk/scripts`' `make_mod_manifest.py` and `mod_folder.py`, imported and called in
   process (`mod_tools.py`), so the pages accept exactly what the game's installer accepts.
