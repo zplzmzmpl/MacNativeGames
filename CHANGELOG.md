@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2026-11-29 · 《时之笛》上游同步
+
+- **深度快照。** 绘制采样当前深度附件时，如果该绘制只进行深度或模板测试，可省去整张附件的拷贝。写入深度或模板时仍使用快照。可用 `flag dsnap_skip_ro 0` 恢复原有快照判定。 [上游深度快照优化](https://github.com/ly05010419/MacNativeGames/commit/050daa2276fb0d8ab7acae6f66397d95222b0d51)
+- **缩小画面。** 游戏画布大于实际出图尺寸时，Metal 按像素覆盖面积在线性光空间求平均，减轻细边缘的锯齿和变暗。采样范围每轴最多覆盖四个源像素的宽度，原尺寸和放大时继续使用双线性采样。可用 `TOTK_PRESENT_BOX=0` 在缩小时恢复双线性采样。 [上游缩放改动](https://github.com/ly05010419/MacNativeGames/commit/8652697e1ad795ee4b25874d4e945f1fdb25f862)
+- **Switch 手柄。** 当 macOS GameController 的摇杆轴卡在零时，按每个轴的实际行程校准 HID 后备输入，使推到底能达到满幅值。切换来源或断开手柄时清除相应的校准。 [上游摇杆修复](https://github.com/ly05010419/MacNativeGames/commit/e2b5be619234190d2bce16144fca2271eb0272aa)
+- **同步范围。** 跳过两项 HDR 窗口改动。《时之笛》的桌面构建未启用这两项所依赖的《王国之泪》1.4.3 HDR 路径。 [Issue #4](https://github.com/zplzmzmpl/MacNativeGames/issues/4) · [HDR 亮度映射](https://github.com/ly05010419/MacNativeGames/commit/3e0e1b193e199edd5c5d45a68a4f27868687a7d8) · [HDR 窗口切换](https://github.com/ly05010419/MacNativeGames/commit/e1fdab6cfe94896a95dc38a8d5a779a317ba07ac)
+- **本机验证。** `make check` 的 998 项 Python 测试中，981 项通过、17 项跳过，14 项 C 检查全部通过。深度快照和摇杆专项检查通过，图形与手柄源码均编译为最低支持 macOS 26.0 的 arm64 对象。Apple M5 上，2K 棋盘格缩到 1080p 的合成测试中，出图 GPU 耗时中位数从 0.16 ms 增至 0.92 ms。本次未构建 Launcher，游戏内效果尚未实测。 [源码提交](https://github.com/zplzmzmpl/MacNativeGames/commit/b66ca33f9f4ced6d564346ed7145271ecfb5b0f1)
+
 ## 2026-11-28 · 本机版 Launcher 1.1.11
 
 - **更新判定。** 游戏 App 记录打包时使用的清单哈希。已安装的源码提交和着色器、管线清单都与 Launcher 随附版本一致时，卡片显示「已是最新」并收起更新按钮，后台也会拦下重复请求。任一项有变化时，Launcher 会重新判定可用的更新方式。 [实现提交](https://github.com/zplzmzmpl/MacNativeGames/commit/edfecb0f755705ea9eb8848b66591042c167de53)
