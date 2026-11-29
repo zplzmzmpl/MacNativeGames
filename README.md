@@ -14,7 +14,7 @@
 
 ## 构建本机版 Launcher
 
-Launcher 界面源码在独立仓库。要更新本机版，准备一个可运行的 `/Applications/MNG Launcher.app`，使用现有界面和离线依赖包，重新编译本仓库的《时之笛》运行时并替换随附源码。需要 Apple Silicon、完整 Xcode、`uv` 和 Python 3.14。构建从 Git 提交取源码，请先提交要打包的改动。
+本 fork 的 SwiftUI 界面源码在 [`tools/builder_app`](tools/builder_app)。要更新本机版，准备一个可运行的 `/Applications/MNG Launcher.app` 作为资源模板。构建会编译 Launcher 界面和《时之笛》运行时，并复用模板的 Python、离线依赖和界面资源。需要 Apple Silicon、完整 Xcode、`uv` 和 Python 3.14。构建从 Git 提交取源码，请先提交要打包的改动。
 
 在仓库根目录执行以下命令。所有构建文件都放在同一个临时目录中。
 
@@ -37,6 +37,17 @@ while IFS= read -r spec; do archive_specs+=("$spec"); done < "$output/pathspecs"
 git archive "$commit" -- "${archive_specs[@]}" | tar -xf - -C "$output/source"
 printf '%s\n' "$commit" > "$output/source/.mng-source-commit"
 
+xcrun swift build -c release --package-path "$output/source/tools/builder_app" \
+  --scratch-path "$output/swift" --cache-path "$output/swift-cache" \
+  --config-path "$output/swift-config" --security-path "$output/swift-security" \
+  -Xswiftc -module-cache-path -Xswiftc "$output/swift-modules"
+launcher_exec=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$info")
+cp "$output/swift/release/MNGBuilder" "$app/Contents/MacOS/$launcher_exec"
+for dependency in SwiftTerm swift-argument-parser; do
+  notices="$resources/licenses/$dependency"
+  if [ -d "$notices" ]; then find -P "$notices" -depth -delete; fi
+done
+
 offline_sha=$(/usr/libexec/PlistBuddy -c 'Print MNGOfflineStoreSHA256' "$info")
 printf '%s  %s\n' "$offline_sha" "$resources/offline.tar" | shasum -a 256 -c -
 tar -xf "$resources/offline.tar" -C "$output/offline"
@@ -56,6 +67,7 @@ version=1.1.9
 source_sha=$(shasum -a 256 "$resources/source.tar.gz" | awk '{print $1}')
 plutil -replace CFBundleVersion -string "$version" "$info"
 plutil -replace CFBundleShortVersionString -string "$version" "$info"
+plutil -replace MNGLauncherCommit -string "$commit" "$info"
 plutil -replace MNGSourceCommit -string "$commit" "$info"
 plutil -replace MNGSourceArchiveSHA256 -string "$source_sha" "$info"
 codesign --force --sign - "$app"

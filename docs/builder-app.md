@@ -8,10 +8,9 @@ Its Settings, Mods, Controls, Storage and Saves pages (opened under a game's car
 behind them stay in `tools/builder`, the models the pages call through `tools/builder_jobs/tab_*.py`
 ([builder.md](builder.md)).
 
-From 20 November 2026 the window's own code (the SwiftUI app, the files its signed release carries, the iPhone / iPad
-Launcher) is kept apart from the porting code, in a repository of its own that is not public; players download the
-Launcher. What it runs stays here: `tools/builder_jobs`, `tools/builder`, `tools/mng.py`, `build_app.py` and the games,
-which a release carries as its source.
+This fork keeps the macOS SwiftUI window in [`tools/builder_app`](../tools/builder_app). It calls
+`tools/builder_jobs`, `tools/builder`, `tools/mng.py` and `build_app.py` from the source snapshot bundled with the app.
+The local Launcher build reuses the resources and offline dependencies of an existing install.
 
 ## Download builds
 
@@ -80,12 +79,10 @@ with `MNG_TEST_LAUNCHER_RELEASES=<folder of <version>/release/>` with two real s
 
 ## Where the Launcher comes from
 
-Only from its releases: the DMG (or ZIP) on GitHub Releases, signed and notarized, which updates itself from its button.
-It is no longer made from this checkout (its code is in its own repository since 2026-11-20). A release carries the
-committed source of one MacNativeGames commit (`source.tar.gz`, with that commit's `.prebuilt` programs) and runs only
-it. The engine's tests are this repository's own
-(`python3 -m unittest discover -s tests`); the window's are in the Launcher's repository, with the checks of what the
-window and this engine must agree on.
+GitHub Releases supplies signed and notarized DMG and ZIP builds. This fork's
+[local build](../README.md#构建本机版-launcher) compiles its own macOS window and runtime from a committed revision.
+The built app carries that revision's `source.tar.gz` and `.prebuilt` programs. Run `make check` for the shared and game
+backend regressions.
 
 ## What the player does
 
@@ -96,8 +93,8 @@ games macOS knows (LaunchServices) and that is still there, plus those in the ap
 (`update_runtime.py --plan`). They are asked for by bundle ID (LaunchServices, about 0.05 s) and planned at the same
 time, so a look takes well under a second; the window shows the last look (`Builder/installed.json`) at once and brings
 it up to date, and only the very first look has the cards waiting. A card opens its actions:
-a big green Start game at the top right (Tears of the Kingdom and Breath of the Wild start through the
-start options (tab_settings.play), with the choices only it passes; the others open as apps), one update button named after the
+Start game, which is disabled during launch and while the game is running, and becomes available after it exits. There
+is one update button named after the
 fastest update that fits (**Express update**, **Fast update**, or **Full build**,
 which opens the build steps with that game chosen), and for Tears
 of the Kingdom and Breath of the Wild their pages (Settings, Mods, Controls, Storage, Saves), which open under those
@@ -152,7 +149,7 @@ the running job follows its events and shows it as its own ("Started from …"),
 
 | Part | Where | Rule |
 |---|---|---|
-| Window | The Launcher's own repository (SwiftUI, not public) | Shows what the jobs print; holds no rule. Texts in `Strings.swift`, Chinese when the Mac's first language is |
+| Window | `tools/builder_app` (SwiftUI) | Shows what the jobs print. Texts in `Strings.swift`, Chinese when the Mac's first language is |
 | Jobs | `tools/builder_jobs` (Python) | `classify`, `checks` print one JSON object; `build` prints one event per line (`events.py`) |
 | What a file is | `classify.py`, `identify.py` | `build_app.py`'s own readers (`ticket_title_ids`, `npdm_program_id`, `title_kind`, `VERSIONS`), imported, never restated |
 | Progress | `history.py` | Each step is a log `build_app.py` starts in `<work>/logs`; the bar is last build's step times on this Mac (no guessed durations); a first build follows the four stages and shows no time left |
