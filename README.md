@@ -80,12 +80,37 @@ codesign --verify --deep --strict "$app"
 
 游戏数据可以保留在 App 内，同时把构建工作目录放在外接 APFS 卷。这样平时可以拔盘游玩，更新时再挂载工作卷来复用着色器和管线。已安装 App 和工作目录的签名数据包匹配时，更新会优先在 App 所在的 APFS 卷上克隆已有 RomFS，省去约 26 GB 的跨盘复制。
 
+## 运行回归测试
+
+存储测试会模拟清理和移动游戏的工作目录。把 `TMPDIR` 设在被测源码树内时，这些模拟目录会触发对源码树的保护，导致测试失败。若需要把临时文件集中在当前工作区，用一个独立的 Git worktree 测试待验证的提交，并让 `TMPDIR` 和被测检出目录处于同一级。
+
+在仓库根目录执行以下命令。测试运行在 `HEAD` 的独立检出中，请先提交要验证的改动。
+
+```sh
+(
+  set -e
+  check_root=$(mktemp -d "$PWD/.oot-check.XXXXXX")
+  mkdir "$check_root/temp"
+  export TMPDIR="$check_root/temp" UV_CACHE_DIR="$check_root/uv-cache"
+  export PYTHONDONTWRITEBYTECODE=1
+  git worktree add --detach "$check_root/source" HEAD
+  uv venv --python 3.14 "$check_root/.venv"
+  cd "$check_root/source"
+  uv pip install --python ../.venv/bin/python \
+    -r games/totk/requirements.txt -r games/oot/requirements.txt
+  make check PYTHON='uv run --offline --python ../.venv/bin/python python -B'
+  cd -
+  git worktree remove "$check_root/source"
+  rm -rf -- "$check_root"
+)
+```
+
 ## 上游同步与维护
 
 **维护范围。** 本仓库只维护 macOS 桌面版《时之笛》。上游同步只审查并合入影响《时之笛》的改动，包括它实际使用的共享运行时和构建工具。与《时之笛》无关的改动可跳过审查和合并。
 
 1. **工作流检查上游并创建 Issue。** GitHub Actions 每天北京时间 09:17 检查上游 `main`。命中《时之笛》或相关的共享运行时、构建工具改动时，工作流会在本 fork 创建 Issue，附上比较范围和相关提交，并提醒维护者。 [上游监测工作流](https://github.com/zplzmzmpl/MacNativeGames/actions/workflows/watch-oot-upstream.yml)
-2. **处理 Issue 并融合代码。** 核对上游提交中与《时之笛》相关的部分，合入适用的改动，运行 `make check` 和改动涉及的专项测试。
+2. **处理 Issue 并融合代码。** 核对上游提交中与《时之笛》相关的部分，合入适用的改动，运行 `make check` 和改动涉及的专项测试。 [本机回归测试步骤](#运行回归测试)
 3. **记录更新并回复 Issue。** 在 `CHANGELOG.md` 记录融合范围、取舍和验证结果。在原 Issue 回复处理结果，注明已处理并附上相关提交。 [更新记录](CHANGELOG.md)
 4. **构建并替换本机 Launcher。** 从本次同步的 Git 提交构建新版 Launcher，核对签名和内置资源后，备份并替换 `/Applications/MNG Launcher.app`。打开新版确认能启动且版本正确，再清理构建文件和旧版备份。 [本机 Launcher 构建步骤](#构建本机版-launcher)
 

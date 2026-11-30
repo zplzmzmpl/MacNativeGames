@@ -1,5 +1,15 @@
 # 更新记录
 
+## 2026-11-30 · 《时之笛》上游同步和本机版 Launcher 1.1.14
+
+- **着色器清单。** 合入 63 个着色器变体、5 个绑定状态、117 条渲染管线和 1 条 Tile 读取管线。清单通过格式、重复项和绑定状态校验，标题与游戏预热清单均可导出。 [第一批清单](https://github.com/ly05010419/MacNativeGames/commit/c9d8373c9541ca6d79e60e68c3370a38a321b626) · [第二批清单](https://github.com/ly05010419/MacNativeGames/commit/cb56a43e3de9000dad9c1bb33e82f818cb26db3f)
+- **网格管线。** 游戏设置网格着色器后，后台按预热清单和本机记录的状态提前编译管线。首次绘制可接手后台编译的同一条管线。可用 `OOT_MESH_AHEAD=0` 关闭预编译。 [上游网格管线优化](https://github.com/ly05010419/MacNativeGames/commit/1e7a9b4b905e57a92f4dbbd49546da5b220ef7ec)
+- **RomFS 校验。** 打包时检查每个 `.zs` 文件的 zstd 帧头，包括包内哈希已通过的文件和固定清单外的文件。遇到坏头会列出文件并提示重新导出。 [上游 RomFS 修复](https://github.com/ly05010419/MacNativeGames/commit/923cfe8fc93e5051ab7a6ea098b2464e18338b95)
+- **全屏启动。** 支持 `--fullscreen` 和 `--windowed`，其次读取 `MNG_FULLSCREEN`，最后读取 `controls.txt` 旁的 `fullscreen.txt`。 [启动方法](games/oot/docs/install.zh-CN.md#第一次启动) · [上游全屏启动](https://github.com/ly05010419/MacNativeGames/commit/ec8e40205690641b02d23ec1da91d297bc7d060a)
+- **同步范围。** 跳过依赖《王国之泪》1.4.3 HDR 场景的 MetalFX HDR 补帧改动。着色器清单和全屏接入限于《时之笛》。 [上游 HDR 补帧](https://github.com/ly05010419/MacNativeGames/commit/f307aa10ee62aabe465f9c9a41343476e92e2502) · [Issue #5](https://github.com/zplzmzmpl/MacNativeGames/issues/5)
+- **本机验证。** 在独立检出中运行 `make check`，1,017 项 Python 测试中 1,000 项通过、17 项跳过，14 项 C 检查全部通过。网格管线、全屏启动及 RomFS 的 36 项专项测试全部通过。 [本机回归测试步骤](README.md#运行回归测试)
+- **本机安装。** 从 `1658bd6a` 构建本机 Launcher 1.1.14，核对应用签名、内置源码和离线包的哈希，以及两个预编译程序的签名和 macOS 26.0 最低版本。已替换并确认窗口正常打开。外接工作卷未挂载，尚未更新游戏 App 或实测全屏与新区域的卡顿表现。 [内置源码提交](https://github.com/zplzmzmpl/MacNativeGames/commit/1658bd6a28de641dce68ac678369b03b11cba035)
+
 ## 2026-11-29 · 本机版 Launcher 1.1.13
 
 - 新版首次打开时显示本轮更新说明，点击右下角的版本号可再次查看。发现新版时，更新按钮先展示新版说明，再确认下载安装。
