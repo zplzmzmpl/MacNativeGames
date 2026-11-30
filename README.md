@@ -101,7 +101,7 @@ codesign --verify --deep --strict "$app"
   make check PYTHON='uv run --offline --python ../.venv/bin/python python -B'
   cd -
   git worktree remove "$check_root/source"
-  rm -rf -- "$check_root"
+  find -P "$check_root" -depth -delete
 )
 ```
 
