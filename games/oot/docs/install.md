@@ -75,6 +75,8 @@ Optional: `--mac-game-data library` keeps the 26 GB game image out of the app, i
 
 Open the app from Finder. The game starts with its title movie and opening, as on the console. Key **1** opens the settings panel (resolution, upscaler, frame lock, frame interpolation; see the [README](../README.md#settings)). A place you visit for the first time can stutter briefly while pipelines no player has recorded yet are built.
 
+To start in fullscreen, run `open -a "The Legend of Zelda - Ocarina of Time" --args --fullscreen` or add `--fullscreen` to a Steam shortcut's launch options. Use `--windowed` to start in a window. Launch arguments take priority, followed by `MNG_FULLSCREEN`, then `fullscreen.txt` beside `controls.txt` in the game's data folder. Both settings accept `on` or `off`. The game opens in a window by default.
+
 ## Update the app
 
 Quit the game and connect the external drive if it holds the build work folder. Open **MNG Launcher** and choose the express update on the Ocarina of Time card. Launcher reuses the build cache and prompts for the original files if it needs a full build. Your saves and settings are preserved.
@@ -89,6 +91,7 @@ Read the `ERROR:` line and the log file in `<work folder>/logs/`, fix the cause,
 |---|---|
 | `unsupported or damaged original ExeFS`, `RomFS is not update 131072: missing … / other size …` | Not update v131072, or an incomplete dump: dump the game again. The RomFS check goes file by file and names the files. Retail packages of 131072 differ a little: files the list does not name are fine, and from a `.nup` a listed file of the listed size with other bytes is fine too (the package's own hashes are checked; the build log names them). |
 | `RomFS is not update 131072 as listed: different …` | Only from a dumped folder, which has no hashes of its own: those files may be another retail package's or damaged, and the build cannot tell. Build from the game's `.nup` instead. |
+| `RomFS is damaged: … do not start with the zstd header` | The listed `.zs` files have damaged headers. Dump the game again from your console before rebuilding. |
 | `… compute pipeline(s) could not be built on this Mac (…)` | The Metal compiler of this Mac failed on the shaders it names (seen on Apple M5 with macOS 26.6.2, #2070). Update macOS if an update is offered and build again; if it still fails, open an issue with the shader key and the lines of `logs/compute-pipelines.log` it names. |
 | `the pipeline archive was built from another pso_….tsv than the App carries`, `… planned N listed render/mesh pipelines, the App's lists name M`, `the pipeline archive holds none of the … listed mesh pipelines` | The archive and the app's warm-up lists do not match, so the app is not installed. Run the same command again; if it repeats, open an issue with the line and `logs/compute-pipelines.log`. |
 | `use the complete original update 131072 in the dump/NUP`, `leave out --update, --dlc and --mod` | Give only the `.nup` or the dump folder; it holds its update. |

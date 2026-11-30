@@ -5,6 +5,7 @@
 #import <QuartzCore/CAShapeLayer.h>
 #import <Metal/Metal.h>
 #import <CoreVideo/CoreVideo.h>
+#include <crt_externs.h>
 #include <stdatomic.h>
 #include <math.h>
 #include <pthread.h>
@@ -370,6 +371,17 @@ static void front_mouse_update(void){   /* main thread; also runtime/gamepad.m's
  fprintf(stderr,"[totk] mouse %s\n",want?"held by the window (the settings panel, key 1, or Command-Tab lets it go)":"let go");
 }
 #include "hud_box.h"   /* shared/runtime/hud_box.h: the corner box and the FPS graph */
+#include "fullscreen_start.h"
+static void front_start_fullscreen(void){
+ char word[16];
+ const char *file=runtime_setting_word("fullscreen.txt",word,sizeof word)?word:NULL;
+ const char *from="";
+ int want=mng_fullscreen_requested(*_NSGetArgc(),(const char *const *)*_NSGetArgv(),getenv("MNG_FULLSCREEN"),file,&from);
+ if(want<0)return;
+ fprintf(stderr,"[oot] start: %s (%s)\n",want?"full screen":"window",from);
+ if(want&&!(window.styleMask&NSWindowStyleMaskFullScreen))
+  dispatch_async(dispatch_get_main_queue(),^{if(!(window.styleMask&NSWindowStyleMaskFullScreen))[window toggleFullScreen:nil];});
+}
 /* The controller's capture button (gamepad.m): a picture of the game's next frame, saved as a PNG (screenshot.h). Its
    folder is one of the settings panel's rows, so that header comes after this one; a probe that links this file without
    the renderer (tests/command_q/probe.m) offers its own picture and write. */
@@ -711,6 +723,7 @@ void runtime_front_run(void(*callback)(void)){
   if(window.level==NSFloatingWindowLevel){NSRect f=window.frame;[window setFrameOrigin:NSMakePoint(NSMaxX(vis)-f.size.width,NSMaxY(vis)-f.size.height)];}   /* TOTK_WINDOW_FLOAT: top-right corner */
   front_sync_drawable();
   if(assume_focus()){[window orderFrontRegardless];}else{[window makeKeyAndOrderFront:nil];[NSApp activateIgnoringOtherApps:YES];}   /* in front of other apps' windows, keyboard left alone */
+  front_start_fullscreen();
   totk_board_start();   /* the leaderboard's rounds (board_upload.h): nothing is sent unless the player turned 我要上榜 on */
   mng_active_start(@"oot", mng_active_version());
 #if defined(TOTK_SCREENSHOT_WINDOW)

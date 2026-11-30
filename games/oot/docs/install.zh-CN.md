@@ -75,6 +75,8 @@ python3.14 build_app.py "<导出目录>" --shared-fonts "<…/TOTK_build/totk/ex
 
 在访达里打开 App。游戏和主机上一样，先播标题视频和开场。按数字键 **1** 打开设置面板（分辨率、放大方式、锁帧、补帧，见 [README](../README.md#settings)）。第一次到一个新地方，如果有还没被玩家记录过的管线，现场建管线时会短暂卡一下。
 
+启动时进入全屏可用 `open -a "The Legend of Zelda - Ocarina of Time" --args --fullscreen`，也可以把 `--fullscreen` 加到 Steam 快捷方式的启动选项。用 `--windowed` 可指定窗口启动。命令行参数优先，其次是 `MNG_FULLSCREEN`，最后是游戏数据目录下与 `controls.txt` 同级的 `fullscreen.txt`。后两种方式都可用 `on` 或 `off`，默认以窗口启动。
+
 ## 更新 App
 
 先退出游戏。工作目录在外接盘时，先挂载该盘，再在 **MNG Launcher** 的《时之笛》卡片点 **极速更新**。Launcher 会复用已有构建数据，并提示是否需要重新导入游戏文件。存档和设置会保留。
@@ -88,6 +90,7 @@ Launcher 使用随附的源码。要应用本仓库的新提交，先安装包�
 | 报错里写着 | 怎么办 |
 |---|---|
 | `unsupported or damaged original ExeFS`、`RomFS is not update 131072: missing … / different …` | 不是 v131072 更新，或导出文件损坏：重新导出游戏。RomFS 按文件逐个核对，报错会列出是哪些文件；清单里没有的多余文件不算错（同一个 131072 的两份导出可能差几个文件）。 |
+| `RomFS is damaged: … do not start with the zstd header` | 报错列出的 `.zs` 文件头损坏。请从主机重新导出游戏后再打包。 |
 | `… compute pipeline(s) could not be built on this Mac (…)` | 这台 Mac 的 Metal 编译器编不过报错里列出的着色器（Apple M5 + macOS 26.6.2 上见过，#2070）。有系统更新就先更新再打包；仍然失败的话，开 issue 附上着色器键和报错指出的 `logs/compute-pipelines.log` 里的那几行。 |
 | `use the complete original update 131072 in the dump/NUP`、`leave out --update, --dlc and --mod` | 只给 `.nup` 或导出目录，它已经包含更新。 |
 | `pass --shared-fonts with the six verified firmware fonts` | 源码是旧版：`git pull`（或重新下载 ZIP）后再运行同一条命令；新版没给字体时会用开源字体。 |
