@@ -1,5 +1,14 @@
 # 更新记录
 
+## 2026-12-01 · 《时之笛》上游同步和本机版 Launcher 1.1.15
+
+- **着色器清单。** 新增 19 个着色器变体、1 个绑定状态、46 条渲染管线、4 条 Tile 读取管线和 97 条网格管线。清单通过格式、重复项和绑定状态校验，标题与游戏预热清单均已导出。 [常规清单](https://github.com/ly05010419/MacNativeGames/commit/a2b70a3c3c94e51212d30404918c35a4c0b40f4e) · [网格管线清单](https://github.com/ly05010419/MacNativeGames/commit/3d828d7315c2975105489d25342afe558597cd43)
+- **管线贡献。** 将游玩时构建且清单没有的网格与计算管线写入贡献文件。合并工具按管线引用的着色器归属处理，已被应用预热清单覆盖的记录可从待发送文件移出。自动发送继续由游戏内原有的贡献选项控制。 [上游管线贡献修复](https://github.com/ly05010419/MacNativeGames/commit/68c61df42cda0276cef4aa02559978fe0576acb9)
+- **macOS 27 字体回退。** 系统暂时无法提供等宽字体时，FPS 面板与曲线使用默认字体，设置页稍后重试测量，避免刷新时抛出异常。 [上游字体修复](https://github.com/ly05010419/MacNativeGames/commit/7b9d3e8d8963a8ea7febcb889ae67f776abbe158)
+- **同步范围。** 跳过以《旷野之息》1.9.0 的渲染通道和合成着色器为依据的抗锯齿粒子拖影修复。 [上游抗锯齿改动](https://github.com/ly05010419/MacNativeGames/commit/f8afa973be07550ea065e6ee9f7681ea255ea9d1) · [Issue #6](https://github.com/zplzmzmpl/MacNativeGames/issues/6)
+- **本机验证。** 在独立检出中运行 `make check`，1,022 项 Python 测试中 1,005 项通过、17 项跳过，14 项 C 检查全部通过。21 项专项测试覆盖网格与计算管线的合并、已收录记录的清理和 AppKit 返回空字体的场景。 [本机回归测试步骤](README.md#运行回归测试)
+- **本机安装。** 从 `51cc49ce` 构建并安装 Launcher 1.1.15，核对 App 签名、源码与离线包哈希，以及两个内置程序的签名和 macOS 26.0 最低版本，已确认新版窗口可打开。外接工作卷未挂载，游戏 App 更新、实机游玩和贡献上传尚未验证。 [内置源码提交](https://github.com/zplzmzmpl/MacNativeGames/commit/51cc49ceca859b86b9a2141594c6a9b26cf2459c)
+
 ## 2026-11-30 · 《时之笛》上游同步和本机版 Launcher 1.1.14
 
 - **着色器清单。** 合入 63 个着色器变体、5 个绑定状态、117 条渲染管线和 1 条 Tile 读取管线。清单通过格式、重复项和绑定状态校验，标题与游戏预热清单均可导出。 [第一批清单](https://github.com/ly05010419/MacNativeGames/commit/c9d8373c9541ca6d79e60e68c3370a38a321b626) · [第二批清单](https://github.com/ly05010419/MacNativeGames/commit/cb56a43e3de9000dad9c1bb33e82f818cb26db3f)
