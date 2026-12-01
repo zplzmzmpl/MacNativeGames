@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// The first page: every game MNG Launcher builds, as cards. A game already built shows its own app's picture (the icon
-/// its build made from the player's own files; the Launcher ships no game art) and opens its actions; a game not built
+/// its build supplied; the Launcher ships no game art) and opens its actions; a game not built
 /// yet shows a plus that goes to the Build page with that game chosen (user 2026-11-12).
 struct HomePage: View {
     @EnvironmentObject var model: Model
@@ -32,10 +32,9 @@ struct HomePage: View {
     /// The cases' order: the catalog's, the same as the iPhone's (user 2026-11-19: "顺序也一样"; until then the built
     /// games came first, user 2026-11-17, which put the cases in a different order on each device).
     private var order: [String] { Self.games }
-    @ObservedObject private var official = OfficialCovers.shared   // a fetched picture changes picturePaths
     /// Each case's picture, in the cases' order (the ones it has).
     private var picturePaths: [String] {
-        order.compactMap { g in GameCard.coverPath(g, model.installed.first { $0.game == g }) }
+        order.compactMap { game in GameCard.picturePath(of: model.installed.first { $0.game == game }) }
     }
     private var selected: String { order.contains(chosen) ? chosen : order[0] }
     private var center: Binding<Int> {
@@ -92,7 +91,7 @@ struct HomePage: View {
                           arrows: false, opening: CaseOpening(rawValue: caseOpening) ?? .book,
                           inside: { i in
                               let game = cases[i]
-                              return CoverImages.shared.cover(at: GameCard.coverPath(game, model.installed.first { $0.game == game }))?.picture
+                              return CoverImages.shared.cover(at: GameCard.picturePath(of: model.installed.first { $0.game == game }))?.picture
                           },
                           cartridge: { i in model.installed.contains { $0.game == cases[i] } },   // built: its cartridge
                           slow: Paths.isRelease ? 1 : Double(slowMotion)) { i in
@@ -219,8 +218,7 @@ struct HomePage: View {
         .task(id: selected) {
             if let app = model.installed.first(where: { $0.game == selected })?.app { await GameCardState.preload([app]) }
         }
-        // every case's depth made ahead, the middle one first (user 2026-11-19: "不能都提前准备好吗？"); again when a
-        // picture changes (an official one fetched, a game built)
+        // Prepare the case pictures in order, starting with the middle one, after a game is built.
         .task(id: picturePaths) {
             DepthScenes.shared.prepare(DepthScenes.outwards(picturePaths, from: order.firstIndex(of: selected) ?? 0))
         }
@@ -237,22 +235,14 @@ struct GameCard: View {
     var cover = false
     let tap: () -> Void
 
-    @ObservedObject var official = OfficialCovers.shared   // a picture fetched on this Mac shows when it arrives
-                                                           // (not private: the memberwise init stays usable)
-
     /// The icon file of each app, read from its Info.plist once (again when the Info.plist changes): a case is drawn on
     /// every frame of a swipe (user 2026-11-19, "mac 也要这样优化吗" "改").
     @MainActor private static var iconPaths: [String: (stamp: Date?, path: String)] = [:]
 
-    private var picturePath: String? { Self.coverPath(game, app) }
-
-    /// The case's picture: the game's official key art (OfficialCovers; built or not), else its app's icon.
-    @MainActor static func coverPath(_ game: String, _ app: InstalledReport.App?) -> String? {
-        OfficialCovers.shared.path(for: game) ?? picturePath(of: app)
-    }
+    private var picturePath: String? { Self.picturePath(of: app) }
 
     /// The icon file of a built game's app (the opened case's inside shows it too: HomePage, CaseDetail's `inside`).
-    static func picturePath(of app: InstalledReport.App?) -> String? {
+    @MainActor static func picturePath(of app: InstalledReport.App?) -> String? {
         guard let app else { return nil }
         // the icon the app's Info.plist names (Odyssey: OdysseyIcon, Animal Crossing: AnimalCrossingIcon), else AppIcon
         // (2026-11-18: Odyssey's case showed no picture, the Launcher looked only for AppIcon.icns)
@@ -280,9 +270,7 @@ struct GameCard: View {
     /// front itself is CoverArt.swift's CoverFront, shared with the iPhone / iPad Launcher.
     private var coverBody: some View {
         let art = art
-        // cut where covers.json says across the official picture; an app's icon in the middle
-        let center = official.path(for: game) != nil ? official.center(for: game) : 0.5
-        return CoverFront(game: game, picture: art?.picture, picturePath: art?.path, center: center) {
+        return CoverFront(game: game, picture: art?.picture, picturePath: art?.path) {
             ZStack {
                 if loading {
                     ProgressView().controlSize(.small).tint(.white)

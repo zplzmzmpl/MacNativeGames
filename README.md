@@ -47,10 +47,29 @@ for dependency in SwiftTerm swift-argument-parser; do
   notices="$resources/licenses/$dependency"
   if [ -d "$notices" ]; then find -P "$notices" -depth -delete; fi
 done
+for name in covers.json Covers Depth SharpScenes; do
+  asset="$resources/$name"
+  if [ -e "$asset" ] || [ -L "$asset" ]; then find -P "$asset" -depth -delete; fi
+done
 
 offline_sha=$(/usr/libexec/PlistBuddy -c 'Print MNGOfflineStoreSHA256' "$info")
 printf '%s  %s\n' "$offline_sha" "$resources/offline.tar" | shasum -a 256 -c -
 tar -xf "$resources/offline.tar" -C "$output/offline"
+uv run --offline --python "$output/.venv/bin/python" python -B - "$output/offline/offline" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+store = Path(sys.argv[1])
+manifest = store / 'manifest.json'
+data = json.loads(manifest.read_text())
+for digest, name in list(data['files'].items()):
+    if name.endswith(' app icon'):
+        (store / 'files' / digest).unlink(missing_ok=True)
+        del data['files'][digest]
+manifest.write_text(json.dumps(data, indent=2) + '\n')
+PY
+tar --disable-copyfile -cf "$resources/offline.tar" -C "$output/offline" offline
 (
   cd "$output/source"
   MNG_OFFLINE_STORE="$output/offline/offline" uv run --offline \
@@ -65,11 +84,13 @@ tar --disable-copyfile --exclude='./.mng-source-commit' \
 ```sh
 version=1.1.9
 source_sha=$(shasum -a 256 "$resources/source.tar.gz" | awk '{print $1}')
+offline_sha=$(shasum -a 256 "$resources/offline.tar" | awk '{print $1}')
 plutil -replace CFBundleVersion -string "$version" "$info"
 plutil -replace CFBundleShortVersionString -string "$version" "$info"
 plutil -replace MNGLauncherCommit -string "$commit" "$info"
 plutil -replace MNGSourceCommit -string "$commit" "$info"
 plutil -replace MNGSourceArchiveSHA256 -string "$source_sha" "$info"
+plutil -replace MNGOfflineStoreSHA256 -string "$offline_sha" "$info"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 ```

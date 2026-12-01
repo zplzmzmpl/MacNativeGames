@@ -647,7 +647,7 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     # builds it from its pinned source), so the App carries no dylib for it, only its license.
     clone_file(GAME/'third_party/dav1d-COPYING',res/'licenses/dav1d-COPYING')
     info=dict(CFBundleDevelopmentRegion='en',CFBundleExecutable='OcarinaOfTime',CFBundleIdentifier='org.macnativegames.oot',CFBundleName='Ocarina of Time',CFBundleDisplayName='Ocarina of Time',CFBundlePackageType='APPL',CFBundleShortVersionString='131072',CFBundleVersion='131072',LSMinimumSystemVersion='26.0',NSHighResolutionCapable=True,LSSupportsGameMode=True,GCSupportsControllerUserInteraction=True)
-    icon=tree/'build/AppIcon.icns'   # the game's icon (assets/app-icon.json, made by build), as build_app.py puts it in the app
+    icon=tree/'build/AppIcon.icns'   # the icon made from assets/app-icon-original.json
     if icon.is_file():clone_file(icon,res/'AppIcon.icns');info['CFBundleIconFile']='AppIcon'
     # The microphone, off unless the settings panel's switch is on (runtime/audio_input.h, app/launcher.m microphone_setting):
     # macOS shows this when it asks; without it the request ends the process
@@ -793,6 +793,7 @@ def update_runtime(app,work=None,remake=False,shared=None):
     # The new runtime asks for every translation again: the ones whose request is the same are kept, the others made again
     # (prepare_ns2_seed.py, totk_shader_rt.m seed_verified), and only the libraries whose source changed are compiled.
     shader_steps(work,tree,logs,run,shared=shared,mode=mode)
+    prepare_app_icon(work/'venv/bin/python', tree, run)
     folder=plistlib.loads((app/'Contents/Info.plist').read_bytes()).get('MNGGameDataFolder')
     package_app(work,tree,app,'library' if folder else 'app',folder,shared=shared,mode=mode)
     print(f'updated {app} in {time.monotonic()-start:.0f} s',flush=True)
@@ -823,6 +824,7 @@ def update_shaders(app,listfile,work=None):
         with (logs/(name+'.log')).open('w') as f:subprocess.run([str(x)for x in cmd],cwd=cwd,env=env,stdout=f,stderr=subprocess.STDOUT,check=True)
     install_translator(tree)   # the App's in-game translator is the one the seed is checked against above
     shader_steps(work,tree,logs,run,shared=listfile)   # every shader: a quick App becomes a full one (补全着色器)
+    prepare_app_icon(work/'venv/bin/python', tree, run)
     info=plistlib.loads((app/'Contents/Info.plist').read_bytes())
     folder=info.get('MNGGameDataFolder')
     package_app(work,tree,app,'library' if folder else 'app',folder,shared=listfile,mode='full',
@@ -890,13 +892,14 @@ def prepare_fonts(fonts, given=None, make=None):
             'give --shared-fonts with the firmware fonts of a Tears of the Kingdom or Breath of the Wild build to use those')
 
 def prepare_app_icon(py, tree, run):
-    icon_spec = GAME / 'assets/app-icon.json'
+    icon_spec = GAME / 'assets/app-icon-original.json'
     if not icon_spec.is_file():
         return
     try:
-        run([py, 'scripts/extract_app_icon.py', '--source-spec', icon_spec, '--output', 'build/AppIcon.icns'], 'app-icon')
-    except subprocess.CalledProcessError:
-        # A reused work directory may still have an icon from a different pin or an incomplete conversion.
+        # A shader-only update may use a work tree with the previous icon script.
+        run([py, GAME/'scripts/extract_app_icon.py', '--original', icon_spec, '--output', 'build/AppIcon.icns'], 'app-icon')
+    except (OSError, subprocess.CalledProcessError):
+        # A reused work directory may still have the old store image or an incomplete conversion.
         (tree / 'build/AppIcon.icns').unlink(missing_ok=True)
         print('   no app icon, the app gets the default one (logs/app-icon.log says why)', flush=True)
 
@@ -982,7 +985,7 @@ def build(args, source):
     (tree/'build/shader-map.tsv').write_text('# TOTK control-code-sha256-v1\n')
     print('native-runtime',flush=True)
     build_runtime(work,logs/'native-runtime.log',2,env)
-    prepare_app_icon(py, tree, run)   # the dump has no Control data: use the pinned official image when available
+    prepare_app_icon(py, tree, run)
     mode='full' if device else shader_mode()
     if mode=='none':print('Shaders are not bundled (OOT_BUNDLE_SHADERS=0): translated at first use',flush=True)
     else:

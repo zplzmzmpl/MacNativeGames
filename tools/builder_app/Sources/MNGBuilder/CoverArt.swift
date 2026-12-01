@@ -180,7 +180,7 @@ struct CoverFront<Empty: View>: View {
     let game: String
     let picture: PlatformImage?
     let picturePath: String?
-    /// Where across the picture the front is cut, 0 left ... 1 right (covers.json `center`; the middle by default).
+    /// Where across the picture the front is cut, from left (0) to right (1).
     var center: CGFloat = 0.5
     @ViewBuilder let empty: Empty
 

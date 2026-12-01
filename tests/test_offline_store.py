@@ -299,11 +299,11 @@ class LaunchersOwnDownloads(unittest.TestCase):
         self.assertIn("'--connect-timeout', '15'", source)
         self.assertIn("'--speed-time', '30'", source)
 
-    def test_the_app_icons_come_from_the_store(self):
-        for script in ('games/totk/scripts/extract_app_icon.py', 'games/oot/scripts/extract_app_icon.py'):
-            text = (REPO / script).read_text()
-            self.assertIn("os.environ.get('MNG_OFFLINE_STORE')", text, script)
-            self.assertIn("Path(store, 'files', source['sha256'])", text, script)
+    def test_ocarina_app_icon_is_generated_without_the_store(self):
+        script = (REPO / 'games/oot/scripts/extract_app_icon.py').read_text()
+        self.assertIn("'--original'", script)
+        self.assertNotIn('MNG_OFFLINE_STORE', script)
+        self.assertFalse(any(name.endswith(' app icon') for _, name in offline_pack.files_wanted().values()))
 
 
 class BuiltDependencies(unittest.TestCase):

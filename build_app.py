@@ -2934,10 +2934,14 @@ def record_ns2_device_build(tree, out, g, args):
                   build_app_sha256=sha256(Path(__file__)),
                   source_sha256={str(p.relative_to(tree)): sha256(p) for p in sorted(sources) if p.is_file()},
                   output_sha256={str(p): sha256(p) for p in sorted(set(outputs))})
-    icon_spec = g['folder'] / 'assets/app-icon.json'
-    if icon_spec.is_file() and (tree / 'build/AppIcon.icns').is_file():
-        record['app_icon'] = dict(source=json.loads(icon_spec.read_text()), source_spec_sha256=sha256(icon_spec),
-                                  icns_sha256=sha256(tree / 'build/AppIcon.icns'))
+    icon = tree / 'build/AppIcon.icns'
+    if icon.is_file():
+        for kind, file in (('original', 'app-icon-original.json'), ('source', 'app-icon.json')):
+            icon_spec = g['folder'] / 'assets' / file
+            if icon_spec.is_file():
+                record['app_icon'] = {kind: json.loads(icon_spec.read_text()), 'source_spec_sha256': sha256(icon_spec),
+                                      'icns_sha256': sha256(icon)}
+                break
     out.with_name(out.stem + '-build-record.json').write_text(json.dumps(record, indent=2) + '\n')
 
 

@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock
@@ -28,9 +29,33 @@ class AppIcon(unittest.TestCase):
         run = Mock(side_effect=subprocess.CalledProcessError(1, 'extract_app_icon.py'))
         with redirect_stdout(io.StringIO()) as output:
             oot_build.prepare_app_icon(Path('venv/bin/python'), self.tree, run)
-        run.assert_called_once()
+        run.assert_called_once_with([Path('venv/bin/python'), GAME/'scripts/extract_app_icon.py', '--original',
+                                    GAME/'assets/app-icon-original.json', '--output', 'build/AppIcon.icns'], 'app-icon')
         self.assertFalse(self.icon.exists())
         self.assertIn('logs/app-icon.log', output.getvalue())
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'AppKit and iconutil require macOS')
+    def test_original_icon_migrates_and_repairs_a_reused_work_folder(self):
+        receipt = self.icon.with_suffix('.source.json')
+        self.icon.write_bytes(b'old store icon')
+        receipt.write_text('{"source_sha256":"old"}')
+        command = [sys.executable, '-B', GAME/'scripts/extract_app_icon.py', '--original',
+                   GAME/'assets/app-icon-original.json', '--output', self.icon]
+
+        def generate():
+            subprocess.run(command, check=True, capture_output=True, timeout=30)
+            self.assertEqual(self.icon.read_bytes()[:4], b'icns')
+            saved = json.loads(receipt.read_text())
+            self.assertEqual(saved['original']['title'], 'Ocarina of Time')
+            self.assertEqual(saved['icon_sha256'], build_app.sha256(self.icon))
+
+        generate()
+        modified = self.icon.stat().st_mtime_ns
+        generate()
+        self.assertEqual(self.icon.stat().st_mtime_ns, modified)
+
+        self.icon.write_bytes(b'damaged icon')
+        generate()
 
     def test_device_build_record_omits_a_missing_icon(self):
         out = self.tree / 'OcarinaOfTime.ipa'
@@ -49,4 +74,6 @@ class AppIcon(unittest.TestCase):
 
         self.icon.write_bytes(b'converted icon')
         build_app.record_ns2_device_build(self.tree, out, game, args)
-        self.assertEqual(json.loads(record.read_text())['app_icon']['icns_sha256'], build_app.sha256(self.icon))
+        icon = json.loads(record.read_text())['app_icon']
+        self.assertEqual(icon['original']['title'], 'Ocarina of Time')
+        self.assertEqual(icon['icns_sha256'], build_app.sha256(self.icon))

@@ -11,8 +11,8 @@ the steps are: build (online), check (offline), then the release, which builds a
 record.
 
 What goes in is read from the code that downloads it, not listed twice: tools/deps/pins.py (sources, packages, fonts,
-build tools), the games' requirements.txt, the git commits the build scripts pin (git_pins reads them) and the app icons
-the games pin (games/*/assets/app-icon.json); not what no game the Launcher builds uses (offline.NOT_CARRIED: the .NET
+build tools), the games' requirements.txt and the git commits the build scripts pin (git_pins reads them);
+not what no game the Launcher builds uses (offline.NOT_CARRIED: the .NET
 SDK, LibHac). tests/test_offline_store.py checks that every download in a build script is one of them.
 The manifest has no date, so building again with nothing new leaves it (and the check record) valid.
 Python 3.10 or later (run it with the build's Python 3.14)."""
@@ -103,9 +103,6 @@ def files_wanted():
     out[FONTTOOLS[2]] = (FONTTOOLS[1], FONTTOOLS[0])
     out.update({d: (_url(path), path) for _, _, path, d in OPEN_FONTS})
     out[OPEN_FONTS_LICENSE[1]] = (_url(OPEN_FONTS_LICENSE[0]), OPEN_FONTS_LICENSE[0])
-    for spec in sorted(REPO.glob('games/*/assets/app-icon.json')):
-        icon = json.loads(spec.read_text())
-        out[icon['sha256']] = (icon['url'], f'{spec.parent.parent.name} app icon')
     return out
 
 
