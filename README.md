@@ -63,11 +63,13 @@ import sys
 store = Path(sys.argv[1])
 manifest = store / 'manifest.json'
 data = json.loads(manifest.read_text())
-for digest, name in list(data['files'].items()):
-    if name.endswith(' app icon'):
+icons = [digest for digest, name in data['files'].items() if name.endswith(' app icon')]
+if icons:
+    for digest in icons:
         (store / 'files' / digest).unlink(missing_ok=True)
         del data['files'][digest]
-manifest.write_text(json.dumps(data, indent=2) + '\n')
+    manifest.write_text(json.dumps(data, indent=2) + '\n')
+    (store / '.checked.json').unlink(missing_ok=True)
 PY
 tar --disable-copyfile -cf "$resources/offline.tar" -C "$output/offline" offline
 (

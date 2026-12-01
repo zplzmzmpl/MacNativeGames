@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2026-12-02 · 《时之笛》上游同步和本机版 Launcher 1.1.16
+
+- **App 图标。** 完整打包、运行时更新和着色器更新都会用 macOS 本地生成《时之笛》的原创图标。复用旧工作目录时会替换旧商店图片，图标生成失败时回退到系统图标。 [上游图标改动](https://github.com/ly05010419/MacNativeGames/commit/dab0fe2475321c0838b2a7adbc4f01e2bde8f117)
+- **Launcher 资源。** 游戏卡片读取已安装游戏 App 的图标。复制旧版 Launcher 作为构建模板时，移除旧封面、相关景深资源和离线包里的商店图片。 [本机构建步骤](README.md#构建本机版-launcher)
+- **同步范围。** 沿用本 fork 的 macOS Launcher 和《时之笛》构建入口。上游重新公开的多游戏 Launcher 及两批其他游戏的接入未合并。 [上游 Launcher 源码](https://github.com/ly05010419/MacNativeGames/tree/122cabc4233d634d39fe845e59f13f8b1e42ce97/launcher) · [Issue #7](https://github.com/zplzmzmpl/MacNativeGames/issues/7)
+- **本机验证。** `make check` 的 1,023 项 Python 测试中，1,006 项通过、17 项跳过，14 项 C 检查全部通过。图标、离线依赖、更新与 Launcher 源码打包的 44 项专项测试通过。已在禁止外部网络连接的环境生成 1024×1024 图标，并验证可从清理后的离线包安装《时之笛》所需依赖。 [本机回归测试步骤](README.md#运行回归测试)
+- **本机安装。** 从 `6908640f` 构建并安装 Launcher 1.1.16，已确认窗口正常打开。App 签名、内置源码和离线包哈希、两个内置程序的签名及 macOS 26.0 最低版本均通过校验。外接工作卷未挂载，已安装的游戏 App 尚未更新。 [内置源码提交](https://github.com/zplzmzmpl/MacNativeGames/commit/6908640f1312deb15da3720d388590682be72121)
+
 ## 2026-12-01 · 上游监控补跑
 
 - 保留北京时间 09:17 的定时检查，增加 11:43 和 15:53 两个补跑时段。运行摘要显示触发时段、实际开始时间和上游比较范围。 [Actions 运行记录](https://github.com/zplzmzmpl/MacNativeGames/actions/workflows/watch-oot-upstream.yml)
