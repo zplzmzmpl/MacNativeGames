@@ -5,6 +5,7 @@
 #include "../games/totk/runtime/input.c"
 #include "../games/totk/third_party/d2r_gfx/gfx/nvn/fps_overlay.h"
 #include <assert.h>
+#include <objc/runtime.h>
 
 /* The probe's game window: real (AppKit lays it out, draws it and routes the probe's events), never seen (user 2026-11-03:
    test windows must not show): fully transparent, no shadow, and the mouse goes through it to whatever is below. */
@@ -1013,6 +1014,49 @@ static void contrib_probe(void) {
     settings_home_open = settings_home_open_default;
     settings_show(0);
 }
+static NSFont *missing_monospaced_font(id receiver, SEL selector, CGFloat size, NSFontWeight weight) {
+    (void)receiver; (void)selector; (void)size; (void)weight;
+    return nil;
+}
+
+static void missing_font_probe(void) {
+    setenv("TOTK_HUD", "compact", 1);
+    fps_overlay_set_hud_mode(HUD_MODE_ALL);
+    Method method = class_getClassMethod(NSFont.class, @selector(monospacedSystemFontOfSize:weight:));
+    assert(method);
+    IMP original = method_setImplementation(method, (IMP)missing_monospaced_font);
+
+    TOTKHudBox *box = [[TOTKHudBox alloc] initWithFrame:NSMakeRect(0, 0, 240, 100)];
+    assert([box.label.stringValue hasPrefix:@"FPS --"]);
+    fps_overlay_set_hud_mode(HUD_MODE_BARE);
+    [box refresh];
+    assert([box.label.stringValue isEqualToString:@"FPS --"]);
+
+    fps_overlay_note(1, 0);
+    fps_overlay_note(31, 0.5);
+    TOTKFpsGraph *graph = [[TOTKFpsGraph alloc] initWithFrame:NSMakeRect(0, 0, FPS_GRAPH_WIDTH, FPS_GRAPH_HEIGHT)];
+    [graph sample];
+    NSImage *image = [[NSImage alloc] initWithSize:graph.bounds.size];
+    [image lockFocus];
+    [graph drawRect:graph.bounds];
+    [image unlockFocus];
+
+    TOTKSettingRow *status = [TOTKSettingRow new];
+    status.text = ^{ return @"Connected"; };
+    status.fullWidthText = YES;
+    status.textLabel = [NSTextField labelWithString:@""];
+    NSFont *previous = status.textLabel.font;
+    [status refresh];
+    assert([status.textLabel.stringValue isEqualToString:@"Connected"] && status.textLabel.font == previous);
+
+    method_setImplementation(method, original);
+    [box refresh];
+    NSFont *font = [box.label.attributedStringValue attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL];
+    assert(font && font.pointSize == 10.5 * HUD_BARE_SCALE);
+    [status refresh];
+    assert(status.textLabel.font.pointSize >= 9 && status.textLabel.font.pointSize <= 11);
+}
+
 int main(int argc, const char **argv) { @autoreleasepool {
     setenv("TOTK_BOARD_URL", "http://127.0.0.1:9/v1/board", 1);   /* the 排行榜 page reads no real board in a test */
     setenv("TOTK_SHOT_URL", "http://127.0.0.1:9/v1/shots", 1);    /* nor the 截图分享 page real pictures */
@@ -1024,6 +1068,11 @@ int main(int argc, const char **argv) { @autoreleasepool {
     if (argc==2 && !strcmp(argv[1],"frame")) { frame_probe(); return 0; }
     if (argc==2 && !strcmp(argv[1],"hdr")) { setenv("TOTK_UI_LANG","en",1); hdr_probe(); return 0; }
     [NSApplication sharedApplication];
+    if (argc == 2 && !strcmp(argv[1], "missing-font")) {
+        missing_font_probe();
+        puts("pass: missing monospaced font");
+        return 0;
+    }
     controller_map_default(fakeMap, fakeModes); setenv("TOTK_UI_LANG", "en", 1); unsetenv("TOTK_SOURCE_COMMIT");
     fakeUsersCount = 2; fakeUsersActive = 0;   /* the store the User page reads (tests/test_users.c covers the files) */
     snprintf(fakeUsers[0].name, sizeof fakeUsers[0].name, "Local");

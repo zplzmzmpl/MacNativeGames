@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Merge the shaders and render pipelines players' apps contributed into each game's shader list
+"""Merge the shaders and pipelines players' apps contributed into each game's shader list
 (games/<game>/assets/shader_list.tsv).
 
 A player's game writes the shaders and pipelines its list lacks to a contribution file
@@ -92,16 +92,19 @@ def load_list(game, path):
 
 def contribution_items(text):
     """([(line, item)], lines dropped) from a contribution's text: item ('V', (key, canonical deps)) for a shader and its
-    bind state, ('P', warm row) for a render pipeline (R, B with its border recipe, T with its tile reads; nvn_mtl.m
-    pso_contribute); each item once, with the first line that gave it. Comments and blank lines are not counted."""
+    bind state, ('P', warm row) for a render (R, B, T), compute (C), or mesh (M) pipeline. Keep the first line giving
+    each item. Comments and blank lines are not counted."""
     items, seen, dropped = [], set(), 0
     for line in text.splitlines():
         if not line.strip() or line.startswith('#'):
             continue
         fields = line.split('\t')
         item = None
-        if fields[0] in ('R', 'B', 'T'):
+        if fields[0] in ('R', 'B', 'T', 'C'):
             row = warm_row(fields)
+            item = ('P', row) if row else None
+        elif fields[0] == 'M':
+            row = own_module('oot').warm_row(fields)
             item = ('P', row) if row else None
         elif len(fields) == 3 and fields[0] == 'V' and KEY.match(fields[1]):
             try:
@@ -167,13 +170,21 @@ def pipeline_shaders(row):
 def item_shaders(item):
     """The shader keys a contribution item names (none for a pipeline whose key names no variant)."""
     kind, value = item
-    return [value[0]] if kind == 'V' else pipeline_shaders(value)
+    if kind == 'V':
+        return [value[0]]
+    if value[0] == 'C':
+        return [value[1][:64]]
+    if value[0] == 'M':
+        return row_shaders('oot', value)
+    return pipeline_shaders(value)
 
 
 def row_shaders(game, row):
     """The shader keys a warm row of a game's list names: every kind its own shader_list.py knows (S, C, M too)."""
     if game in OWN_SCRIPT:
         return [n[:64] for n in own_module(game).row_variants(row)]
+    if row[0] == 'C':
+        return [row[1][:64]]
     return pipeline_shaders(row) if row[0] in ('R', 'B', 'T') else []
 
 
@@ -248,9 +259,13 @@ def merge_items(game, items, lists, seeds):
 def merge_text(label, text, named, lists, keys, seeds):
     """Merge one contribution text the app of game `named` sent: (report line, set of its lines left where they are)."""
     items, dropped = contribution_items(text)
-    to, left, counts = {}, set(), {'other': 0, 'shared': 0, 'outside': 0}
+    to, left, counts = {}, set(), {'other': 0, 'shared': 0, 'outside': 0, 'mesh': 0}
     for line, item in items:
         game, why = owner(item_shaders(item), named, keys)
+        if game is not None and item[0] == 'P' and item[1][0] == 'M' and game not in OWN_SCRIPT:
+            counts['mesh'] += 1
+            left.add(line)
+            continue
         if why in counts:
             counts[why] += 1
         if game is None:
@@ -267,6 +282,7 @@ def merge_text(label, text, named, lists, keys, seeds):
             + (f'; {counts["shared"]} rows several games share (left out)' if counts['shared'] else '')
             + (f'; {counts["outside"]} rows of shaders no game here has and outside {named}\'s full seed (left in the inbox)'
                if counts['outside'] else '')
+            + (f'; {counts["mesh"]} mesh rows for games without mesh lists (left in the inbox)' if counts['mesh'] else '')
             + (f'; {dropped} lines dropped' if dropped else ''))
     return line, left
 
@@ -450,8 +466,8 @@ def save_list(game, shared):
 
 
 def counts(shared):
-    """(variants, render pipeline rows) of a list."""
-    return len(shared.variants), sum(1 for row in shared.warm if row[0] in 'RBT')
+    """(variants, pipeline rows) of a list."""
+    return len(shared.variants), sum(1 for row in shared.warm if row[0] in 'RBTMC')
 
 
 def main():

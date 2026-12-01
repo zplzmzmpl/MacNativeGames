@@ -44,8 +44,11 @@ static inline NSString *totk_contrib_path(void) {
 /* A row of the file, a whole line: "V\t<shader>\t<deps>" per shader and bind state, "R\t<pipeline key>",
    "B\t<pipeline key>\t<vertex>\t<fragment>" and "T\t<pipeline key>\t<tile reads>" per render pipeline (shader_list.py
    rows). T rows were not read back before 2026-11-01, so each session wrote them again (#1454: 79 lines, 41 rows). */
+/* M (mesh) and C (compute) pipelines since 2026-11-30: none was contributed before (one Mac had drawn 97 mesh pipelines
+   no list had). */
 static inline BOOL totk_contrib_is_row(NSString *line) {
-    return [line hasPrefix:@"V\t"] || [line hasPrefix:@"R\t"] || [line hasPrefix:@"B\t"] || [line hasPrefix:@"T\t"];
+    return [line hasPrefix:@"V\t"] || [line hasPrefix:@"R\t"] || [line hasPrefix:@"B\t"] || [line hasPrefix:@"T\t"]
+        || [line hasPrefix:@"M\t"] || [line hasPrefix:@"C\t"];
 }
 static inline NSMutableSet<NSString *> *totk_contrib_read(NSString *path) {
     NSMutableSet *rows = [NSMutableSet set];
@@ -258,11 +261,14 @@ static inline int totk_deps_match(NSDictionary *deps, NSDictionary *ans) {
 }
 
 /* A warm list's line (pso_title.tsv, pso_manifest.tsv, iOS's pso_list.tsv) as the contribution row it stands for: an R
-   row by its key, a B or T row whole; nil for any other line. nvn_mtl.m pso_contribute leaves out the rows the lists have
-   by it, and totk_contrib_prune drops them by it. */
+   row by its key, a B or T row whole, an M row by its task and key, a C row by its variant (a list's C and M rows may
+   carry flags after them); nil for any other line. nvn_mtl.m pso_contribute leaves out the rows the lists have by it,
+   and totk_contrib_prune drops them by it. */
 static inline NSString *totk_contrib_list_row(NSString *line) {
     NSArray<NSString *> *f = [line componentsSeparatedByString:@"\t"];
     if (f.count >= 2 && [f[0] isEqualToString:@"R"]) return [@"R\t" stringByAppendingString:f[1]];
+    if (f.count >= 3 && [f[0] isEqualToString:@"M"]) return [NSString stringWithFormat:@"M\t%@\t%@", f[1], f[2]];
+    if (f.count >= 2 && [f[0] isEqualToString:@"C"]) return [@"C\t" stringByAppendingString:f[1]];
     if ((f.count >= 4 && [f[0] isEqualToString:@"B"]) || (f.count >= 3 && [f[0] isEqualToString:@"T"])) return line;
     return nil;
 }
@@ -372,33 +378,54 @@ static inline NSString *totk_contrib_seed_name(NSString *name, NSArray<NSDiction
     return nil;
 }
 
-/* The shader names a pipeline row's key carries (vs, fs: the first two 80-byte fields, hex), empty ones left out; nil when
-   the key is not one. */
+/* The variant names of a pipeline: compute, or the first two 80-byte fields of a hex pipeline key and any task shader. */
 static inline NSArray<NSString *> *totk_contrib_key_names(NSString *row) {
     enum { NAME = 80 };
     NSArray<NSString *> *f = [row componentsSeparatedByString:@"\t"];
-    if (f.count < 2 || f[1].length < 4 * NAME) return nil;
+    if (f.count < 2) return nil;
+    if ([f[0] isEqualToString:@"C"]) return @[f[1]];
+    BOOL mesh = [f[0] isEqualToString:@"M"];
+    NSUInteger keyIndex = mesh ? 2 : 1;
+    if (f.count <= keyIndex || f[keyIndex].length < 4 * NAME) return nil;
+    NSString *hex = f[keyIndex];
     NSMutableArray<NSString *> *names = [NSMutableArray array];
     for (NSUInteger at = 0; at < 2; at++) {
         char bytes[NAME + 1] = {0};
         for (NSUInteger i = 0; i < NAME; i++) {
-            unsigned b; if (sscanf([[f[1] substringWithRange:NSMakeRange((at * NAME + i) * 2, 2)] UTF8String], "%2x", &b) != 1) return nil;
+            unsigned b; if (sscanf([[hex substringWithRange:NSMakeRange((at * NAME + i) * 2, 2)] UTF8String], "%2x", &b) != 1) return nil;
             bytes[i] = (char)b;
         }
         NSString *name = @(bytes);
         if (name.length) [names addObject:name];
     }
+    if (mesh && ![f[1] isEqualToString:@"-"]) [names addObject:f[1]];
     return names;
 }
 
-/* A pipeline row (R / B / T) with the two shaders its key names (nvn_pso_skey.h pso_skey: char vs[80], fs[80] lead the
-   544 bytes, hex here) renamed as the app's warm lists name them (shader_list.py rename_warm); nil when a name cannot be
-   told or the key is not one. */
+static inline NSString *totk_contrib_seed_variant(NSString *name, NSMutableDictionary *cache, NSString *seedDir, NSDictionary *states) {
+    NSString *shader = name.length >= 64 ? [name substringToIndex:64] : name;
+    return totk_contrib_seed_name(name, totk_contrib_seed_variants(cache, seedDir, shader), states);
+}
+
+/* A pipeline row with its shaders renamed as the app's warm lists name them (shader_list.py rename_warm).
+   Return nil when a name cannot be resolved or the key is invalid. */
 static inline NSString *totk_contrib_seed_row(NSString *row, NSMutableDictionary *cache, NSString *seedDir, NSDictionary *states) {
     enum { NAME = 80 };
     NSMutableArray<NSString *> *f = [[row componentsSeparatedByString:@"\t"] mutableCopy];
-    if (f.count < 2 || f[1].length < 4 * NAME) return nil;
-    NSMutableString *hex = [f[1] mutableCopy];
+    if (f.count < 2) return nil;
+    if ([f[0] isEqualToString:@"C"]) {
+        NSString *variant = totk_contrib_seed_variant(f[1], cache, seedDir, states);
+        return variant ? [@"C\t" stringByAppendingString:variant] : nil;
+    }
+    BOOL mesh = [f[0] isEqualToString:@"M"];
+    NSUInteger keyIndex = mesh ? 2 : 1;
+    if (f.count <= keyIndex || f[keyIndex].length < 4 * NAME) return nil;
+    if (mesh && ![f[1] isEqualToString:@"-"]) {
+        NSString *task = totk_contrib_seed_variant(f[1], cache, seedDir, states);
+        if (!task) return nil;
+        f[1] = task;
+    }
+    NSMutableString *hex = [f[keyIndex] mutableCopy];
     for (NSUInteger at = 0; at < 2; at++) {
         char bytes[NAME + 1] = {0};
         for (NSUInteger i = 0; i < NAME; i++) {
@@ -407,20 +434,19 @@ static inline NSString *totk_contrib_seed_row(NSString *row, NSMutableDictionary
         }
         NSString *old = @(bytes);
         if (!old.length) continue;
-        NSString *shader = old.length >= 64 ? [old substringToIndex:64] : old;
-        NSString *mine = totk_contrib_seed_name(old, totk_contrib_seed_variants(cache, seedDir, shader), states);
+        NSString *mine = totk_contrib_seed_variant(old, cache, seedDir, states);
         if (!mine || mine.length >= NAME) return nil;
         if ([mine isEqualToString:old]) continue;
         NSMutableString *put = [NSMutableString string];
         for (NSUInteger i = 0; i < NAME; i++) [put appendFormat:@"%02x", i < mine.length ? [mine characterAtIndex:i] : 0];
         [hex replaceCharactersInRange:NSMakeRange(at * NAME * 2, NAME * 2) withString:put];
     }
-    f[1] = hex;
+    f[keyIndex] = hex;
     return [f componentsJoinedByString:@"\t"];
 }
 
 /* Rows the app serves leave the file for its done file, once per app (the "pruned" side file): a V row whose bind state a
-   variant of the app's seed serves (picked as the runtime picks one), an R / B / T row the app's warm lists hold, as it
+   variant of the app's seed serves (picked as the runtime picks one), a pipeline row the app's warm lists hold, as it
    is or with its shaders named as the lists name them (totk_contrib_seed_row; 18,092 of the 26,628 rows of a 1.4.3
    build's pso_manifest.tsv are renamed so). Such rows were written by an older app, or another player's file brought
    them into the list since; the game would not write them now, and sending them adds nothing. A shader the
@@ -466,7 +492,7 @@ static inline NSUInteger totk_contrib_prune(NSString *path, NSString *seedDir, N
         FILE *f = fopen([listDir stringByAppendingPathComponent:name].fileSystemRepresentation, "r");
         char *line = NULL; size_t cap = 0; ssize_t len;
         while (f && (len = getline(&line, &cap, f)) > 0) @autoreleasepool {
-            if (line[0] != 'R' && line[0] != 'B' && line[0] != 'T') continue;
+            if (line[0] != 'R' && line[0] != 'B' && line[0] != 'T' && line[0] != 'M' && line[0] != 'C') continue;
             if (line[len - 1] == '\n') line[--len] = 0;
             NSString *form = totk_contrib_list_row([[NSString alloc] initWithBytes:line length:(NSUInteger)len encoding:NSUTF8StringEncoding] ?: @"");
             NSSet *those = form ? pipes[form] : nil;

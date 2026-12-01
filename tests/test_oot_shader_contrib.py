@@ -104,6 +104,33 @@ class Route(unittest.TestCase):
         self.assertIn('oot', collect_shaders.GAMES)
         self.assertIn('oot', collect_shaders.COMPLETE)
 
+    def test_merge_routes_mesh_and_compute_by_all_shader_keys(self):
+        sys.path.insert(0, str(ROOT / 'games/totk/scripts'))
+        import collect_shaders as collect
+
+        oot = collect.own_module('oot')
+        mesh, fragment, task, compute = ('ab' * 32, 'cd' * 32, 'ef' * 32, '23' * 32)
+        variant = lambda shader: f'{shader}-{oot.DEFAULT_SUFFIX}_b'
+        key = b''.join(variant(shader).encode().ljust(80, b'\0') for shader in (mesh, fragment))
+        key = key.ljust(oot.SKEY_SIZE, b'\0').hex()
+        rows = (f'M\t{variant(task)}\t{key}', f'C\t{variant(compute)}')
+        packed = f'M\t{variant(task)}\t{oot.pack_key(key)}'
+        items, dropped = collect.contribution_items('\n'.join((*rows, packed, 'M\tbad\ttrash', 'C\tbad')))
+        self.assertEqual([line for line, _ in items], list(rows))
+        self.assertEqual(dropped, 2)
+
+        lists = {'oot': oot.ShaderList(), 'totk': collect.ShaderList()}
+        keys = {'oot': {mesh, fragment, task, compute}, 'totk': {mesh, fragment}}
+        _, left = collect.merge_text('probe', '\n'.join(rows), 'totk', lists, keys, {})
+        self.assertEqual(left, set())
+        self.assertEqual(set(lists['oot'].warm), {item[1] for _, item in items})
+        self.assertFalse(lists['totk'].warm)
+
+        keys['totk'].add(task)
+        _, left = collect.merge_text('probe', packed, 'totk', lists, keys, {})
+        self.assertEqual(left, {packed})
+        self.assertFalse(lists['totk'].warm)
+
     def test_uploads_under_its_own_name(self):
         upload = (OOT / 'third_party/d2r_gfx/gfx/nvn/totk_contrib_upload.h').read_text()
         self.assertIn('#define GAME_INBOX_ID "oot"', upload)
@@ -129,7 +156,7 @@ class Prune(unittest.TestCase):
     """The launcher's prune (Ocarina of Time's totk_shader_contrib.h) against the App's lists: what build/pso_manifest.tsv
     holds leaves the file for its done file; a folder without the lists (the layout before) moves nothing."""
 
-    def run_prune(self, tmp, lists):
+    def run_prune(self, tmp, lists, rows='# header\nR\tabc1\nR\tabc2\nT\tabc2\t1\nR\tabc3\n'):
         probe = tmp / 'prune'
         (tmp / 'prune.m').write_text(PROBE)
         built = subprocess.run(['xcrun', 'clang', '-fobjc-arc', f'-I{OOT}/third_party/d2r_gfx/gfx/nvn', str(tmp / 'prune.m'),
@@ -137,7 +164,7 @@ class Prune(unittest.TestCase):
         self.assertEqual(built.returncode, 0, built.stderr[-600:])
         seed = tmp / 'seed'; seed.mkdir(exist_ok=True); (seed / 'seed-manifest.json').write_text('{}\n')
         contrib = tmp / 'shader-list-contribution-oot.txt'
-        contrib.write_text('# header\nR\tabc1\nR\tabc2\nT\tabc2\t1\nR\tabc3\n')
+        contrib.write_text(rows)
         run = subprocess.run([str(probe), str(contrib), str(seed), str(lists)], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
         return int(run.stdout), contrib.read_text()
@@ -156,6 +183,15 @@ class Prune(unittest.TestCase):
             tmp = Path(tmp); build = tmp / 'build'; build.mkdir()
             moved, _ = self.run_prune(tmp, build)
             self.assertEqual(moved, 0)
+
+    def test_listed_mesh_and_compute_rows_leave_the_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp); build = tmp / 'build'; build.mkdir()
+            (build / 'pso_manifest.tsv').write_text('M\t-\tab\tm\nC\tx_b\ttm\n')
+            rows = ['M\t-\tab', 'M\t-\tcd', 'C\tx_b', 'C\ty_b']
+            moved, left = self.run_prune(tmp, build, '\n'.join(rows) + '\n')
+            self.assertEqual(moved, 2)
+            self.assertEqual(left.splitlines(), [rows[1], rows[3]])
 
 
 NAME_PROBE = r'''
@@ -183,7 +219,7 @@ class PruneKeepsNamedBindStates(unittest.TestCase):
     DEPS = '{"tex":{"0":"2d"}}'
     GAME = OOT
 
-    def run_case(self, with_pipeline):
+    def run_case(self, pipeline=None, listed=False):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / 'probe.m').write_text(NAME_PROBE)
@@ -193,20 +229,30 @@ class PruneKeepsNamedBindStates(unittest.TestCase):
             name = subprocess.run([str(tmp / 'probe'), 'name', self.SHADER, self.DEPS], capture_output=True, text=True, check=True).stdout.strip()
             seed = tmp / 'seed'; seed.mkdir(); (seed / 'seed-manifest.json').write_text('{}\n')
             (seed / f'{self.SHADER}.variants').write_text(json.dumps([{'variant': f'{self.SHADER}-aaaaaaaaaaaa', 'deps': {'tex': {'0': '*'}}}]))
-            build = tmp / 'build'; build.mkdir(); (build / 'pso_manifest.tsv').write_text('# list\n'); (build / 'pso_title.tsv').write_text('# title\n')
+            build = tmp / 'build'; build.mkdir(); (build / 'pso_title.tsv').write_text('# title\n')
             key = (name.encode().ljust(80, b'\0') + bytes(544 - 80)).hex()
+            pipes = {'R': f'R\t{key}', 'M': f'M\t{name}\t{bytes(544).hex()}', 'C': f'C\t{name}'}
+            pipeline_row = pipes[pipeline] if pipeline else ''
+            warm = pipeline_row.replace(name, f'{self.SHADER}-aaaaaaaaaaaa_b') if listed else ''
+            (build / 'pso_manifest.tsv').write_text(f'{warm}\tm\n' if warm else '# list\n')
             vrow = f'V\t{self.SHADER}\t{self.DEPS}'
             contrib = tmp / 'shader-list-contribution-oot.txt'
-            contrib.write_text('# header\n' + vrow + '\n' + (f'R\t{key}\n' if with_pipeline else ''))
+            contrib.write_text(f'# header\n{vrow}\n' + (f'{pipeline_row}\n' if pipeline else ''))
             run = subprocess.run([str(tmp / 'probe'), 'prune', str(contrib), str(seed), str(build)], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)
             return int(run.stdout), vrow in contrib.read_text().splitlines()
 
     def test_a_named_bind_state_stays(self):
-        self.assertEqual(self.run_case(with_pipeline=True), (0, True))
+        self.assertEqual(self.run_case('R'), (0, True))
 
     def test_an_unnamed_one_the_seed_serves_leaves(self):
-        self.assertEqual(self.run_case(with_pipeline=False), (1, False))
+        self.assertEqual(self.run_case(), (1, False))
+
+    def test_mesh_and_compute_prune_uses_the_seeds_variant_names(self):
+        for kind in ('M', 'C'):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.run_case(kind), (0, True))
+                self.assertEqual(self.run_case(kind, listed=True), (2, False))
 
 
 class TotkPruneKeepsNamedBindStates(PruneKeepsNamedBindStates):

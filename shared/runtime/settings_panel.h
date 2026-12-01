@@ -106,9 +106,16 @@ static void settings_pointer_used(void);
 -(void)refresh{
  if(self.text){NSString *t=self.text();
   if(![self.textLabel.stringValue isEqualToString:t]){self.textLabel.stringValue=t;self.textLabel.toolTip=t;}
-  if(self.fullWidthText){CGFloat width=[t sizeWithAttributes:@{NSFontAttributeName:[NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular]}].width;
-   CGFloat size=fmax(9,fmin(11,11*self.textLabel.bounds.size.width/fmax(1,width)));
-   if(fabs(self.textLabel.font.pointSize-size)>.01)self.textLabel.font=[NSFont monospacedSystemFontOfSize:size weight:NSFontWeightRegular];}
+  if(self.fullWidthText){static NSFont *measureFont;   /* retry next refresh if AppKit returns nil */
+   if(!measureFont)measureFont=[NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
+   if(measureFont){
+    CGFloat width=[t sizeWithAttributes:@{NSFontAttributeName:measureFont}].width;
+    CGFloat size=fmax(9,fmin(11,11*self.textLabel.bounds.size.width/fmax(1,width)));
+    if(fabs(self.textLabel.font.pointSize-size)>.01){
+     NSFont *font=size==11?measureFont:[NSFont monospacedSystemFontOfSize:size weight:NSFontWeightRegular];
+     if(font)self.textLabel.font=font;
+    }
+   }}
   return;}
  int v=self.get?self.get():0;
  if(self.slider){NSSlider *s=(NSSlider *)self.control;if(s.intValue!=v)s.intValue=v;self.valueLabel.stringValue=[NSString stringWithFormat:@"%d",v];return;}

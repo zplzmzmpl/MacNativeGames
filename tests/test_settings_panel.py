@@ -82,6 +82,18 @@ class OnePanel(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == 'darwin', 'AppKit requires macOS')
 class SettingsPanel(unittest.TestCase):
+    def test_hud_and_settings_tolerate_a_missing_monospaced_font(self):
+        compiler = shutil.which('clang')
+        if not compiler:
+            self.skipTest('clang is required')
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / 'settings-panel-font'
+            build = build_probe(compiler, executable)
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+            run = subprocess.run([str(executable), 'missing-font'], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn('pass: missing monospaced font', run.stdout)
+
     @unittest.skipUnless(HAS_INBOX, 'needs node and the shader inbox (SHADER_INBOX_DIR) with npm install')
     def test_screenshots_page_with_pictures(self):
         """The 截图分享 page against the inbox's test/local-server.js: pictures shared, listed, shown, deleted.
