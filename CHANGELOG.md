@@ -1,5 +1,10 @@
 # 更新记录
 
+## 2026-12-01 · 上游监控补跑
+
+- 保留北京时间 09:17 的定时检查，增加 11:43 和 15:53 两个补跑时段。运行摘要显示触发时段、实际开始时间和上游比较范围。 [Actions 运行记录](https://github.com/zplzmzmpl/MacNativeGames/actions/workflows/watch-oot-upstream.yml)
+- 读取 Issue 和抓取上游失败时自动重试，浅克隆缺失比较所需的提交时补齐历史。多个触发沿用最近一条监测 Issue 的检查点，避免重复提醒。监控范围补入《时之笛》使用的共享打包、着色器汇总工具，并排除单独的 iOS 源码和预编译目录。 [上游同步流程](README.md#上游同步与维护)
+
 ## 2026-12-01 · 《时之笛》上游同步和本机版 Launcher 1.1.15
 
 - **着色器清单。** 新增 19 个着色器变体、1 个绑定状态、46 条渲染管线、4 条 Tile 读取管线和 97 条网格管线。清单通过格式、重复项和绑定状态校验，标题与游戏预热清单均已导出。 [常规清单](https://github.com/ly05010419/MacNativeGames/commit/a2b70a3c3c94e51212d30404918c35a4c0b40f4e) · [网格管线清单](https://github.com/ly05010419/MacNativeGames/commit/3d828d7315c2975105489d25342afe558597cd43)
