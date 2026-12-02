@@ -1,5 +1,15 @@
 # 更新记录
 
+## 2026-12-02 · 《时之笛》上游同步和本机版 Launcher 1.1.17
+
+- **锁帧和显示节拍。** 新增 45 FPS 档位。90 Hz 显示器每两次刷新显示一帧，刷新率无法被 45 整除时由游戏时钟计时。显示链路会让跨多次刷新的画面至少持续一个完整出图周期，减少延迟帧引起的长短帧交替。可用 `DM_PRESENT_HOLD=0` 恢复原来的呈现方式。 [显示节拍修复](https://github.com/ly05010419/MacNativeGames/commit/489aa4d42293d93f57951a0d3f303bf0ad4bbb67) · [45 FPS 档位](https://github.com/ly05010419/MacNativeGames/commit/4352aaf7b31cc32aaf8959057bc544dd0e9e8a5d)
+- **应用语言。** 《时之笛》新增波兰语映射，游戏 App 在 macOS 中声明其资源支持的 13 种语言。Launcher 自身可选择英语或简体中文。现有游戏资源仅提供巴西葡萄牙语，欧洲葡萄牙语的映射仍是已知缺口。 [游戏语言](https://github.com/ly05010419/MacNativeGames/commit/216f8f61e54d31af2c718443421ef00caf7bc29e) · [Launcher 语言](https://github.com/ly05010419/MacNativeGames/commit/de1492dadec2)
+- **手柄。** 以 `Pro Controller` 名称连接的 Switch 模式手柄按键帽标签映射 A/B/X/Y。 [共享识别修复](https://github.com/ly05010419/MacNativeGames/commit/d9ca126dbb42b6644a6a0bbef47a1bf33dc87dad)
+- **着色器清单。** 合入 3 个着色器变体、1,617 条计算管线、42 条渲染管线和 213 条网格管线。通过清单格式、重复项和绑定状态检查，已导出标题与游戏预热清单。 [第一批清单](https://github.com/ly05010419/MacNativeGames/commit/a92ed7002e63731e0cdfcf3191ea91b2fe87d94a) · [第二批清单](https://github.com/ly05010419/MacNativeGames/commit/d3d88db0e47e20560754a60a3cee961d405acf39)
+- **同步范围。** 按完整比较范围核对《时之笛》桌面版和共享代码。多游戏 Launcher 接入、GameTDB 封面、iOS 配置读取和其他游戏的专用改动跳过。《时之笛》已有退出时的管线写入、5 µs 编码等待和省内存模式。 [上游比较](https://github.com/ly05010419/MacNativeGames/compare/122cabc4233d634d39fe845e59f13f8b1e42ce97...4352aaf7b31cc32aaf8959057bc544dd0e9e8a5d) · [Issue #8](https://github.com/zplzmzmpl/MacNativeGames/issues/8)
+- **本机验证。** `make check` 的 1,035 项 Python 测试中，1,018 项通过、16 项跳过，欧洲葡萄牙语用例为预期失败。14 项 C 检查全部通过。帧节奏专项覆盖 240 种组合，并复现了旧呈现逻辑的长短帧交替。 [本机回归测试步骤](README.md#运行回归测试)
+- **本机安装。** 从 `4b8534cd` 构建并安装 Launcher 1.1.17，已确认窗口正常打开。App 签名、内置源码和离线包哈希、两个内置程序的签名与 macOS 26.0 最低版本均通过校验。外接工作卷未挂载，游戏 App 更新与实机游玩待验证。 [内置源码提交](https://github.com/zplzmzmpl/MacNativeGames/commit/4b8534cd9631cb28dd419d4e62ef7afb7d52d4f5)
+
 ## 2026-12-02 · 《时之笛》上游同步和本机版 Launcher 1.1.16
 
 - **App 图标。** 完整打包、运行时更新和着色器更新都会用 macOS 本地生成《时之笛》的原创图标。复用旧工作目录时会替换旧商店图片，图标生成失败时回退到系统图标。 [上游图标改动](https://github.com/ly05010419/MacNativeGames/commit/dab0fe2475321c0838b2a7adbc4f01e2bde8f117)
