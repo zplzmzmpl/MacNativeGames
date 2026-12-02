@@ -89,6 +89,8 @@ source_sha=$(shasum -a 256 "$resources/source.tar.gz" | awk '{print $1}')
 offline_sha=$(shasum -a 256 "$resources/offline.tar" | awk '{print $1}')
 plutil -replace CFBundleVersion -string "$version" "$info"
 plutil -replace CFBundleShortVersionString -string "$version" "$info"
+plutil -replace CFBundleDevelopmentRegion -string en "$info"
+plutil -replace CFBundleLocalizations -json '["en","zh-Hans"]' "$info"
 plutil -replace MNGLauncherCommit -string "$commit" "$info"
 plutil -replace MNGSourceCommit -string "$commit" "$info"
 plutil -replace MNGSourceArchiveSHA256 -string "$source_sha" "$info"

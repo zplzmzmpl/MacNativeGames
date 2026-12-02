@@ -16,6 +16,8 @@ if str(GAME.parents[1]) not in sys.path:sys.path.append(str(GAME.parents[1]))   
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)   # first here (#2045)
 VERSION='oot'
 TITLE='0400486024DEC000'
+# Languages with message archives in the v131072 RomFS, declared for macOS per-app language settings.
+APP_LOCALIZATIONS=('en','ja','fr','de','es','it','nl','ru','pl','ko','zh-Hans','zh-Hant','pt-BR')
 
 def build_helpers():
     root=str(GAME.parents[1])
@@ -646,7 +648,11 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     # VideoToolbox is the primary AV1 decoder; the bounded dav1d fallback is linked statically (build_app.codec_libraries
     # builds it from its pinned source), so the App carries no dylib for it, only its license.
     clone_file(GAME/'third_party/dav1d-COPYING',res/'licenses/dav1d-COPYING')
-    info=dict(CFBundleDevelopmentRegion='en',CFBundleExecutable='OcarinaOfTime',CFBundleIdentifier='org.macnativegames.oot',CFBundleName='Ocarina of Time',CFBundleDisplayName='Ocarina of Time',CFBundlePackageType='APPL',CFBundleShortVersionString='131072',CFBundleVersion='131072',LSMinimumSystemVersion='26.0',NSHighResolutionCapable=True,LSSupportsGameMode=True,GCSupportsControllerUserInteraction=True)
+    info=dict(CFBundleDevelopmentRegion='en',CFBundleLocalizations=list(APP_LOCALIZATIONS),
+              CFBundleExecutable='OcarinaOfTime',CFBundleIdentifier='org.macnativegames.oot',
+              CFBundleName='Ocarina of Time',CFBundleDisplayName='Ocarina of Time',CFBundlePackageType='APPL',
+              CFBundleShortVersionString='131072',CFBundleVersion='131072',LSMinimumSystemVersion='26.0',
+              NSHighResolutionCapable=True,LSSupportsGameMode=True,GCSupportsControllerUserInteraction=True)
     icon=tree/'build/AppIcon.icns'   # the icon made from assets/app-icon-original.json
     if icon.is_file():clone_file(icon,res/'AppIcon.icns');info['CFBundleIconFile']='AppIcon'
     # The microphone, off unless the settings panel's switch is on (runtime/audio_input.h, app/launcher.m microphone_setting):

@@ -16,8 +16,7 @@ class GamepadLayoutTests(unittest.TestCase):
             probe = Path(tmp) / 'probe'
             build = subprocess.run(['xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror', f'-I{TOTK}/runtime',
                                     str(TOTK / 'tests/gamepad_layout/probe.c'), '-o', str(probe)], capture_output=True, text=True)
-            if build.returncode:
-                self.skipTest(f'clang could not build the probe: {build.stderr[-300:]}')
+            self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(probe)], capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertEqual(json.loads(run.stdout)['status'], 'pass')
