@@ -18,6 +18,8 @@
 
 在仓库根目录执行以下命令。所有构建文件都放在同一个临时目录中。
 
+本机版可用 `local-assets/covers/oot.jpg` 作为《时之笛》的封面。构建时会把该图复制进 Launcher，本机已有的副本也会随模板保留。这个目录用于存放自用图片。
+
 ```sh
 output=$(mktemp -d "$PWD/.launcher-build.XXXXXX")
 commit=$(git rev-parse HEAD)
@@ -51,6 +53,10 @@ for name in covers.json Covers Depth SharpScenes; do
   asset="$resources/$name"
   if [ -e "$asset" ] || [ -L "$asset" ]; then find -P "$asset" -depth -delete; fi
 done
+if [ -f local-assets/covers/oot.jpg ]; then
+  mkdir -p "$resources/LocalCovers"
+  cp local-assets/covers/oot.jpg "$resources/LocalCovers/oot.jpg"
+fi
 
 offline_sha=$(/usr/libexec/PlistBuddy -c 'Print MNGOfflineStoreSHA256' "$info")
 printf '%s  %s\n' "$offline_sha" "$resources/offline.tar" | shasum -a 256 -c -

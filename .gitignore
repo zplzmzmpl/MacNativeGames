@@ -3,6 +3,8 @@ __pycache__/
 *.pyc
 # what the player's Mac noted for the shared shader list (app/launcher.m contrib_file): contributed by the game, not committed
 /shader-list-contribution/
+# Artwork supplied for the local Launcher build.
+/local-assets/covers/
 # never commit keys or game files
 *.keys
 *.xci
