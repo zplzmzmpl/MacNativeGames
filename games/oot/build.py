@@ -25,23 +25,28 @@ def build_helpers():
     import build_app
     return build_app
 
-TREE_SKIP=('__pycache__','*.pyc','.venv','build','extracted','rewritten','analysis','Gen')   # the build's own output and caches (Gen: ios/Gen, the device seed and its compiled-library cache)
+TREE_SKIP=('__pycache__','*.pyc','.venv','build','extracted','rewritten','analysis','Gen')
 
-def sync_tree(source,tree):
-    """The work folder's copy of games/oot mirrors the checkout: the shared graphics link is copied as a directory,
-    and a file or folder the checkout no longer has is deleted. A copy that only
-    added files kept another branch's nvn_pool_sources.m, which the Makefile's wildcard compiled with this checkout's
-    headers (2026-11-13). The names in TREE_SKIP are neither copied nor deleted."""
-    import fnmatch
-    shutil.copytree(source,tree,dirs_exist_ok=True,ignore=shutil.ignore_patterns(*TREE_SKIP))
-    skip=lambda name:any(fnmatch.fnmatch(name,p) for p in TREE_SKIP)
-    for here,dirs,files in os.walk(tree,topdown=True):
-        rel=Path(here).relative_to(tree)
-        dirs[:]=[d for d in dirs if not skip(d)]
-        for name in list(dirs):
-            if not (source/rel/name).exists():shutil.rmtree(Path(here)/name);dirs.remove(name)
+def sync_tree(source, tree):
+    """Preserve build outputs and remove stale sources that Makefile wildcards could compile."""
+    ignore_generated = shutil.ignore_patterns(*TREE_SKIP)
+    shutil.copytree(source, tree, dirs_exist_ok=True, ignore=ignore_generated)
+    for here, dirs, files in os.walk(tree, topdown=True):
+        current = Path(here)
+        source_dir = source / current.relative_to(tree)
+        ignored = ignore_generated(here, dirs + files)
+        kept_dirs = []
+        for name in dirs:
+            if name in ignored:
+                continue
+            if (source_dir / name).exists():
+                kept_dirs.append(name)
+            else:
+                shutil.rmtree(current / name)
+        dirs[:] = kept_dirs
         for name in files:
-            if not skip(name) and not (source/rel/name).exists():(Path(here)/name).unlink()
+            if name not in ignored and not (source_dir / name).exists():
+                (current / name).unlink()
 
 def sha(path):
     h=hashlib.sha256()
@@ -49,11 +54,8 @@ def sha(path):
         while data:=f.read(8<<20):h.update(data)
     return h.hexdigest()
 
-# make judges by file times only. A work folder whose objects are newer than the sources it is given (built by a newer
-# checkout, then updated from an older one, such as a Launcher's bundled code) kept its old program: 2026-11-19 the
-# nxport copy's v29 runtime stayed ("make: Nothing to be done") while an update from fab08820 re-made the seed as v28,
-# and all 29,124 pipelines failed with "Startup shader seed identity is invalid". So the runtime is built anew (make -B)
-# whenever the content of its sources differs from the last build's, whatever their times.
+# Force a rebuild when the source digest changes. An older checkout can have timestamps that
+# would let make keep a newer executable that cannot read the shader seed it is packaged with.
 RUNTIME_SOURCE_SUFFIXES=frozenset(('.c','.h','.m','.mm','.S','.inc','.plist','.metal'))
 RUNTIME_SOURCE_SKIP=frozenset(('tests','ios','assets','prebuilt','docs','scripts','__pycache__'))   # top-level folders make never reads
 RUNTIME_STAMP='runtime-source.sha256'   # in the work folder's build/, beside the program
@@ -74,8 +76,7 @@ def runtime_source_digest(root=None):
     return h.hexdigest()
 
 def prebuilt_runtime(work):
-    """The release's prebuilt runtime and pool sources reader in work/build (tools/prebuilt.py, made from this very
-    source; user 2026-11-22: "时之笛的运行时改成发布时编好"), or False: a checkout, which compiles them."""
+    """Place the release's prebuilt runtime and pool source reader in the work folder."""
     sys.path.insert(0,str(GAME.parents[1]))
     import tools.prebuilt as prebuilt
     return all(prebuilt.keep_placed(GAME.parents[1],name,work/'build'/made) for name,made in prebuilt.OOT_PROGRAMS.items())
@@ -148,11 +149,10 @@ def bundle_shaders():
 SHADER_MODES=('full','title','none')
 
 def shader_mode(app=None):
-    """How many shaders the App carries (user 2026-11-13, MNG Launcher's 快速启动): 'full' every one (the player's build),
-    'title' only those the shared list's title rows name, so packaging takes minutes and the rest are translated and
-    compiled by the game at first use (MNG Launcher's 补全着色器 fills them in later: update_shaders), 'none' none
-    (OOT_BUNDLE_SHADERS=0, the older test build). OOT_SHADERS chooses for a build; an update keeps what the App records
-    (MNGShaders in its Info.plist) unless OOT_SHADERS is given."""
+    """An update keeps the installed shader mode unless OOT_SHADERS overrides it.
+
+    Keep OOT_BUNDLE_SHADERS=0 as a fallback for older test builds.
+    """
     want=os.environ.get('OOT_SHADERS','')
     if not want and app is not None:
         try:want=plistlib.loads((Path(app)/'Contents/Info.plist').read_bytes()).get('MNGShaders','')
@@ -162,11 +162,7 @@ def shader_mode(app=None):
     return want
 
 def shader_dirs(tree, mode='full'):
-    """(seed, Metal libraries, suffix) of a build's shaders: a 'title' build keeps its own (shader-seed-title,
-    shader-libs-title, and with the suffix its pipeline cache, warm lists, archive files and shader data bundle), so it
-    never replaces or prunes a full build's. 2026-11-13: a title build in the full build's work folder deleted 3,081
-    pipeline archive files of the full build and cut its libraries' record to 33 shaders, so the next full update would
-    have built 23,710 pipelines and 42,895 libraries again."""
+    """Keep title-only shader and pipeline caches separate from full builds in the same work folder."""
     suffix='-title' if mode=='title' else ''
     return tree/f'build/shader-seed{suffix}/oot',tree/f'build/shader-libs{suffix}',suffix
 
@@ -739,16 +735,11 @@ def seed_context_matches(tree,metadata):
     return False
 
 def update_blocker(work, mode='full', remake=False):
-    """Why this work folder cannot take an update without the full build ('' when it can): its last full build's files
-    are missing, its shaders are of another translation chain or translator than this repository's (the seed's
-    translation_context), or its rewritten modules are not this repository's. update_runtime refuses then, and
-    update_runtime.py --plan (MNG Launcher, tools/mng.py) answers "full" instead of an express update that would stop
-    (2026-11-13: chain v27 made the Launcher start an express update that refused at once).
-    A 'title' App's update makes its few shaders again in a minute or two, so neither an earlier seed nor the same
-    translation chain is needed for it: only the game files and this repository's rewritten modules.
-    remake (the fast update, update_runtime.py --seed; user 2026-11-17: "oot 加上"): every shader is translated again
-    from the work folder's game files, as the full build does, so a changed chain or translator does not stop it either.
-    The seed's cache is a folder per translation context (prepare_ns2_seed.py), so nothing of the old chain is reused."""
+    """Return the reason an update would fail, or an empty string.
+
+    Title-only and fast updates rebuild their shader seed. Both still require the game's extracted files
+    and matching rewritten modules.
+    """
     work=Path(work);tree=work/'oot';seed,libraries,_=shader_dirs(tree,'title' if mode=='title' else 'full')
     manifest=seed/'seed-manifest.json'
     shaders=() if mode=='title' or remake else (manifest,libraries/'libraries-manifest.json')

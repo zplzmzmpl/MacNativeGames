@@ -1,11 +1,3 @@
-// The launcher inside the packaged app. It is part of the game binary, which build_app.py places as Contents/MacOS/TOTK
-// (and, for tools, as Contents/Resources/totk/build/totk-native): started from Contents/MacOS, runtime/loader.c main runs
-// runtime_app_launch first and then boots the game in the same process. One process on purpose: an app that execs another
-// binary after it started is left out of the Cmd+Tab switcher (macOS 27; the Dock still shows it).
-// Everything the game writes goes to the player's own folders:
-//   ~/Library/Application Support/MacNativeGames/TOTK/   profile (account, saves), shader cache, game slot, RomFS proof (BotW/ for Breath of the Wild)
-//   ~/Library/Logs/MacNativeGames/totk.log             this run, only with the debug log on (totk.previous.log: the one before; botw.log for Breath of the Wild)
-// If the game is already running, the launcher only brings it to the front.
 #import <AppKit/AppKit.h>
 #import <AVFAudio/AVFAudio.h>
 #import <GameController/GameController.h>
@@ -30,9 +22,7 @@
 #include "../third_party/d2r_gfx/gfx/nvn/totk_shader_contrib.h"
 #include "../third_party/d2r_gfx/gfx/nvn/totk_contrib_upload.h"
 
-/* The microphone (runtime/audio_input.h; Ocarina of Time's "Ocarina Mic Input", user 2026-11-20 "只做 mac"): on when the
-   settings panel's switch wrote "1" to microphone.txt (or OOT_MIC=1). macOS asks for permission here, the first time it is
-   on, before the game starts and never during play; refused, the game starts without it (nothing is listed). */
+/* Request microphone access before boot so the permission prompt cannot interrupt play. */
 static void microphone_setting(NSString *data) {
     if (!getenv("OOT_MIC")) {
         NSString *word = [[NSString stringWithContentsOfFile:[data stringByAppendingPathComponent:@"microphone.txt"] encoding:NSUTF8StringEncoding error:nil]
@@ -126,9 +116,7 @@ static void note(NSString *text) {
     [alert runModal];
 }
 
-/* Saves sync (runtime/cloud_save.m): a start with no sync folder offers to choose one, before the game reads its save, so
-   it syncs from this start. "Not now" asks again at the next start; "Don't ask again" (or Stop Syncing in the app menu,
-   runtime/frontend.m) never. Returns the folder chosen now, or nil. */
+/* Offer a sync folder before the game reads its save so the first launch can use it. */
 static NSString *cloud_folder_offer(NSUserDefaults *sync) {
     if ([sync boolForKey:@"TOTK_CLOUD_SAVE_ASKED"]) return nil;
     [NSApplication sharedApplication]; [NSApp activateIgnoringOtherApps:YES];
@@ -152,8 +140,6 @@ static NSString *cloud_folder_offer(NSUserDefaults *sync) {
     return panel.URL.path;
 }
 
-/* The one question about the shader contribution (totk_contrib_upload.h, the same as Tears of the Kingdom's), before the
-   game starts, at the first start where the player has not chosen yet (no row threshold, user 2026-11-10). */
 static void contrib_ask(NSString *path) {
     NSUInteger rows = totk_inbox_should_ask(path);
     if (!rows) return;
@@ -166,20 +152,12 @@ static void contrib_ask(NSString *path) {
     totk_inbox_answer(path, choice == NSAlertFirstButtonReturn ? TOTK_INBOX_AUTO : TOTK_INBOX_NEVER);
 }
 
-/* 诊断模式: MNG Launcher's card switch (user 2026-11-16: "诊断模式 也改成 CheckBox， 正常启动 可以带上 诊断模式") writes "on"
-   into diagnostics.txt in the data folder, next to controls.txt (tools/builder_jobs/memory_saver.py SWITCHES); no file
-   or any other word is off. Read at every start, so it counts from the next one. */
 static BOOL diagnostics_switch(NSString *data) {
     NSString *word = [NSString stringWithContentsOfFile:[data stringByAppendingPathComponent:@"diagnostics.txt"] encoding:NSUTF8StringEncoding error:nil];
     return [[word stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqualToString:@"on"];
 }
 
-/* Every switch of a debug session (keep/tools/oot-debug/play.sh: the game log, long-frame detail, wait statistics, the
-   per-pipeline log, the per-frame record), for a quick App (the test build, user 2026-11-15: "去掉诊断模式 快速启动 默认带诊断")
-   and for any App while 诊断模式 is on (diagnostics_switch). A choice already in the environment is kept (a test start
-   names its own record). The per-frame record goes to a run folder of this start; the newest DIAG_RUNS stay. A full App
-   with the switch off starts with none of them (the player's: user 2026-11-13). tests/test_oot_quick_start.py
-   QuickStartCarriesDiagnostics. */
+/* Keep caller-supplied diagnostic settings, including a probe's own frame log path. */
 static void start_diagnostics(NSString *home, const char *why) {
     enum { DIAG_RUNS = 5 };
     NSString *runs = [home stringByAppendingPathComponent:@"Library/Logs/MacNativeGames/diagnostics"];
@@ -198,31 +176,26 @@ static void start_diagnostics(NSString *home, const char *why) {
     setenv("TOTK_SURVEY_SHADER_LOG", "1", 0);
     if (made) setenv("DM_NVN_TSV", [run stringByAppendingPathComponent:@"frames.tsv"].fileSystemRepresentation, 0);
     setenv("DM_NVN_UPTIME", "2", 0);
-    /* every event on the terrain tile normal maps (260x260 RG8: upload, GPU render, write-back; nvn_mtl.m tilelog_match),
-       so a ground that turns to crossed streaks in play is traced in that very game: 2026-12-02 one was left empty in
-       the GPU until a reload (user: "这个调试 设置成默认 我以后玩游戏 自动打开") */
+    // Terrain tile normal maps are 260x260 RG8 (see tilelog_match in nvn_mtl.m).
     setenv("DM_NVN_TILELOG", "260x260", 0);
     fprintf(stderr, "[launcher] %s: diagnostics on (game log, long frames, per-frame record in %s)\n", why,
             getenv("DM_NVN_TSV") ?: "nowhere: the run folder could not be made");
 }
 
-/* The contribution file: in the project folder the app was built from, <clone>/shader-list-contribution/shader-list-contribution.txt
-   (MNGContributionFolder in Info.plist, build_app.py), where players look and where the iPhone / iPad copies go too; the
-   data folder when that folder is gone (user 2026-10-22: nobody found the file in ~/Library). The file that was in the data
-   folder moves there once, with its reminder state. */
+/* Fall back to the app's data folder if the build's project folder is unavailable. */
 static NSString *contrib_file(NSString *data) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *old = [data stringByAppendingPathComponent:@"shader-list-contribution.txt"];
     NSString *folder = [NSBundle.mainBundle objectForInfoDictionaryKey:@"MNGContributionFolder"];
     if (![folder isKindOfClass:NSString.class] || !folder.length || ![fm fileExistsAtPath:folder.stringByDeletingLastPathComponent]) return old;
     if (![fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil]) return old;
-    // the Mac's file (an iPhone / iPad contributes its own, totk_contrib_upload.h): the rows are the same
-    // for every platform. Each game has a list of its own and so a file of its own in the folder: Tears of the Kingdom's
-    // without a suffix, Breath of the Wild's -botw, every other game's -<TOTK_GAME_DIR>.
-    // Ocarina of Time's used to be -botw's (user 2026-11-10: "要统一")
-    NSString *mine = [folder stringByAppendingPathComponent:!strcmp(GAME_FOLDER, "TOTK") ? @"shader-list-contribution.txt"
-                      : !strcmp(GAME_FOLDER, "BotW") ? @"shader-list-contribution-botw.txt"
-                      : [NSString stringWithFormat:@"shader-list-contribution-%s.txt", TOTK_GAME_DIR]];
+    // Keep the established contribution filenames for TOTK and BotW.
+    NSString *filename = @"shader-list-contribution.txt";
+    if (strcmp(GAME_FOLDER, "TOTK") != 0) {
+        filename = !strcmp(GAME_FOLDER, "BotW") ? @"shader-list-contribution-botw.txt"
+                   : [NSString stringWithFormat:@"shader-list-contribution-%s.txt", TOTK_GAME_DIR];
+    }
+    NSString *mine = [folder stringByAppendingPathComponent:filename];
     if (![fm fileExistsAtPath:mine] && [fm fileExistsAtPath:old]) {
         [fm moveItemAtPath:old toPath:mine error:nil];
         NSString *state = [old stringByAppendingString:@".reminded"];   // where the state was kept before (totk_contrib_state)
@@ -492,22 +465,15 @@ int runtime_app_launch(int argc, char **argv, char ***boot) {
         setenv("TOTK_GPU_MIDCLEAR", "1", 1);
         setenv("TOTK_SLOT_OWNER", "user", 0);
         setenv("TOTK_SLOT_PURPOSE", "player", 0);
-        /* The commit the app was built from (build_app.py MNGSourceCommit): the HUD box shows it (runtime/frontend.m). */
         NSString *commit = [NSBundle.mainBundle objectForInfoDictionaryKey:@"MNGSourceCommit"];
         if ([commit isKindOfClass:NSString.class] && commit.length) setenv("TOTK_SOURCE_COMMIT", commit.UTF8String, 1);
-        /* The MNG Launcher that built or last updated the app (build_app.py MNGLauncherVersion): before the commit in the
-           HUD box's build line (shared/runtime/hud_box.h hud_build_text). */
         NSString *builder = [NSBundle.mainBundle objectForInfoDictionaryKey:@"MNGLauncherVersion"];
         if ([builder isKindOfClass:NSString.class] && builder.length) setenv("TOTK_LAUNCHER_VERSION", builder.UTF8String, 1);
-        /* A quick App (games/oot/build.py shader_mode 'title', MNGShaders) contributes nothing: its warm-up lists hold only
-           the title's rows, so every pipeline it met would look new and go to the inbox (2026-11-13: one session of the
-           quick copy wrote 165 of the list's own pipelines and 120 of its variants), as a run without the seed would
-           (totk_contrib_path). Once filled in (MNG Launcher's 补全着色器: MNGShaders 'full') it contributes again. */
+        // A title-only seed would misidentify known gameplay shaders and pipelines as new contributions.
         NSString *shaders = [NSBundle.mainBundle objectForInfoDictionaryKey:@"MNGShaders"];
         BOOL quick = [shaders isKindOfClass:NSString.class] && [shaders isEqualToString:@"title"];
         setenv("TOTK_BOARD_DIR", data.fileSystemRepresentation, 0);   // the leaderboard's folder (runtime/board_upload.h); a test run keeps its own;
         //   named first: the uploads below send the board's id with the rows (totk_inbox_board_id)
-        // a quick App always, any App while 诊断模式 is on (MNG Launcher's card switch, diagnostics.txt)
         if (quick) start_diagnostics(home, "quick App");
         else if (diagnostics_switch(data)) start_diagnostics(home, "诊断模式 (diagnostics.txt)");
         if (quick) {
@@ -528,10 +494,7 @@ int runtime_app_launch(int argc, char **argv, char ***boot) {
           FILE *cf = fopen(cmds.fileSystemRepresentation, "w"); if (cf) fclose(cf);
           setenv("TOTK_INPUT_FILE", cmds.fileSystemRepresentation, 1); }
 
-        { /* Internal 1280x720 as a switch (user 2026-11-09: a switch first, the default stays docked 1536x864):
-             defaults write org.macnativegames.oot TOTK_OPERATION_MODE handheld  runs the game in the Switch's handheld
-             mode (runtime/services.c handheld_mode), measured 58-61 fps against 49-50 docked; `defaults delete` or the
-             value "docked" restores the default. The environment wins (the test tools pass it). */
+        { /* The launch environment can override the saved handheld/docked preference. */
           NSString *om = [NSUserDefaults.standardUserDefaults stringForKey:@"TOTK_OPERATION_MODE"];
           if (om.length) setenv("TOTK_OPERATION_MODE", om.UTF8String, 0); }
         /* The log is written only with debug on, as on the iPhone: defaults write org.macnativegames.totk TOTK_DEBUG_LOG

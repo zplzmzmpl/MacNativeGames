@@ -1,19 +1,15 @@
-"""What MNG Launcher carries of this repository (its Contents/Resources/source.tar.gz, MNG-Launcher make_app.py
-source_archive): the code its jobs run and the folders of the games it builds, nothing else (user 2026-11-22: "123 做").
-Until then it carried the whole repository, 494 MB unpacked: some 260 MB of it were games the Launcher does not build, and
-37.8 MB an iPhone / iPad library, which a Mac Launcher never makes.
+"""Print the git archive pathspecs for MNG Launcher's bundled source.
 
     python3 tools/launcher_source.py pathspecs <commit>   git pathspecs of what goes in, one per line (git archive)
 
-Left out: every games/<folder> no game of tools/builder_jobs/repo.py GAMES reads (repo.GAME_FOLDERS), the iPhone / iPad
-parts of the ones kept (ios/, prebuilt/ios-arm64/), the tests and the Windows ports. tests/test_launcher_source.py checks
-that nothing kept reads what is left out. Python 3.9 safe."""
+Follow the Launcher's game dependencies in tools/builder_jobs/repo.py so shared source is included.
+Keep this script compatible with Python 3.9."""
 import subprocess
 import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-LEFT_OUT = ('tests', 'windows_games')   # top-level folders no job of the Launcher reads
+LEFT_OUT = ('tests', 'windows_games')
 GAME_EXCLUSIONS = ('games/*/ios/**', 'games/*/prebuilt/ios-arm64/**', 'games/*/tests/**')
 
 

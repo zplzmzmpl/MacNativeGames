@@ -11,8 +11,6 @@ final class Model: ObservableObject {
     @Published var keysPath: String?
     @Published var report: ClassifyReport?
     @Published var classifyError: String?
-    /// 用开源字体 (user 2026-11-18): a game file without system fonts builds with the open-source Noto fonts; chosen
-    /// files of another game, or Choose Again, ask again.
     @Published var openFonts = false
     @Published var checks: [ChecksReport.Check] = []
     @Published var phase: Phase = .idle
@@ -43,22 +41,15 @@ final class Model: ObservableObject {
     @Published var launcherUpdateManual: URL?   // where a person downloads it instead, offered when the update failed
     var launcherUpdateJob: Job?
     @Published var updating: String?     // the installed app being updated (its progress shows in its list)
-    /// A job is running now. `updating` names the app the last job was for and stays after it ends (its card keeps the
-    /// result and the log), so it never means "busy": a reporter (2026-11-17) found Start grey after a `mng.py build`
-    /// until the Launcher was reopened, and the Storage page's buttons stayed off the same way.
+    /// Use the phase to detect active work. `updating` also identifies the app for the last job's result and log.
     var jobRunning: Bool { phase == .building || phase == .cancelling }
     @Published var kind = "full"         // express, fast or full: what the running job does
     @Published var page = "home"         // the page shown: home (the games) or build
-    /// The game a build from the Build page just made: the home page opens with its case in the middle (user 2026-11-18:
-    /// "安装 完了 不返回首页").
     @Published var homeGame: String?
     private var jobGameId: String?       // the running job's game (its 'plan' event)
     @Published var buildFor: String?     // the game a card's plus chose for the Build page (its files go to step 1)
     @Published var quickStart = false    // 快速启动: build with only the title's shaders (Model.quickGames)
-    /// Step 3's place, chosen by the player, no default (user 2026-11-17: "让用户 自己选择位置 不要有默认位置，用户选一个
-    /// 位置 自动生成app目录和build目录 然后打包"): a new app goes into <location>/app, its build's work files into
-    /// <location>/build/<game>; both are made when the build starts. Empty until chosen, and a new app is not built then.
-    /// An installed app is updated where it is, with the work folder it records (build_app.default_work), as before.
+    /// Required for new apps. Updates use the installed app's location and recorded work folder.
     @Published var location: String { didSet { save(); Task { await runChecks() } } }
     var outputDir: String { location.isEmpty ? "" : (location as NSString).appendingPathComponent("app") }
     var workRoot: String { location.isEmpty ? "" : (location as NSString).appendingPathComponent("build") }
@@ -110,9 +101,7 @@ final class Model: ObservableObject {
         Task { await classify() }
     }
 
-    /// The pages besides building each game has (tools/builder/games.py PAGES, which the backend enforces;
-    /// tests/test_launcher_pages.py checks the two agree). Ocarina of Time: Controls, Storage and Saves (user 2026-11-13).
-    /// 诊断模式 was removed 2026-11-15: a quick App starts with every diagnostic itself (games/oot/app/launcher.m).
+    /// Keep this in sync with the backend's PAGES in tools/builder/games.py.
     static let gamePages: [String: [String]] = [
         "totk": ["settings", "mods", "controls", "storage", "saves"],
         "botw": ["settings", "mods", "controls", "storage", "saves"],
@@ -125,7 +114,6 @@ final class Model: ObservableObject {
     /// The installed apps the pages besides building serve.
     var pageApps: [InstalledReport.App] { installed.filter { !Model.pages($0.game).isEmpty } }
 
-    /// Where the last look at the installed games is kept, so the games page shows them at once (user 2026-11-12).
     private static let rememberedInstalled = Paths.support.appendingPathComponent("installed.json")
 
     /// The games of the last look that are still there; nothing when there was none (the page then waits for the look).
@@ -235,20 +223,20 @@ final class Model: ObservableObject {
     /// The plan's blocks about this Mac's tools for this game (Ocarina of Time's Metal compiler; the command line tools
     /// of a game the release's prebuilt programs do not cover): shown on page 3.
     var toolBlocks: [String] { plan?.tool_blocks ?? [] }
-    func toolNeed(_ i: Int) -> String { (plan?.tool_needs ?? []).indices.contains(i) ? plan!.tool_needs![i] : "metal" }
+    func toolNeed(_ index: Int) -> String {
+        guard let needs = plan?.tool_needs, needs.indices.contains(index) else { return "metal" }
+        return needs[index]
+    }
     /// Apple's installer of the command line tools; the plan is read again when it ends.
     func installCommandLineTools() { run("/usr/bin/xcode-select", ["--install"]) }
 
-    /// The Build page's three pages (user 2026-11-17: "每个步骤 一个页面"): 1 this Mac, 2 the files and keys, 3 the build.
     @Published var buildStep = 1
     /// A page opens when the ones before it are done; a running build keeps page 3.
     func canOpen(_ step: Int) -> Bool {
         if jobRunning { return step == 3 }
         return step == 1 || (macReady && (step == 2 || (gameReady && keysReady)))
     }
-    /// The Build page for one game, from its case or its card's full update (user 2026-11-17: "点击空盒子 安装的时候 应该过去的
-    /// 信息 清空"): the files chosen before go unless they are this game's; the keys stay (one for every game). A running
-    /// build keeps its files.
+    /// Keep the selected keys when switching games. A running build also keeps its input files.
     func buildGame(_ game: String) {
         if !jobRunning, plan?.game != game { clear() }
         buildFor = game
@@ -315,17 +303,11 @@ final class Model: ObservableObject {
         start(BuildRequest(plan: plan, output_dir: outputDir, work_root: workRoot, platform: "macos", app: installedApp,
                            quick: quick ? true : nil))
     }
-    /// The games a build can make quick: only the title's shaders, the rest translated at first use (user 2026-11-13).
-    /// None in the players' download (user 2026-11-17: "launcher 里 用户版本 去掉 快速启动，包括 打包安装的 快速启动"): the
-    /// Build page's switch and the card's button both read this, so neither shows there and no build asks for it. A
-    /// Launcher made from a checkout keeps it for development and tests (CLAUDE.md: tests start quick), as tools/mng.py does.
+    /// Gate both the Build page's quick build switch and the installed game's quick start button.
     static var quickGames: Set<String> { Paths.isRelease ? [] : ["oot"] }
 
-    /// 快速启动 of an installed app (its card; user 2026-11-15: after the game's pages, one function with the Build page's switch):
-    /// the same quick request, so the app is made again with only the title's shaders, also when a new translator would
-    /// otherwise need the full build. 补全着色器 on its card makes it full later.
     func quickStart(_ app: InstalledReport.App) {
-        guard phase != .building && phase != .cancelling, Model.quickGames.contains(app.game ?? "") else { return }
+        guard !jobRunning, Model.quickGames.contains(app.game ?? "") else { return }
         updating = app.app
         start(BuildRequest(update: app.app, quick: true))
     }
@@ -335,7 +317,7 @@ final class Model: ObservableObject {
 
     /// Fill in the shaders and pipelines of a title-only app.
     func updateShaders(_ app: InstalledReport.App) {
-        guard phase != .building && phase != .cancelling else { return }
+        guard !jobRunning else { return }
         updating = app.app
         start(BuildRequest(update: app.app, shaders: true))
     }

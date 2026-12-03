@@ -78,19 +78,8 @@ static _Atomic unsigned rom_mount_count;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t read_calls,read_bytes,read_ns,read_prepare_ns,read_report_ns;
 static uint64_t handles[NH]; /* file index + 1; 0 is free */
-/* Overlays: files listed in a directory's manifest.tsv are served in place of the originals. Each line names a RomFS
-   path, the overlay's size and SHA-256 and the original's SHA-256; a missing path, a size or hash mismatch or a changed
-   original stops the start. The directories, in this order: the build's patches (scripts/make_romfs_patches.py;
-   TOTK_ROMFS_PATCHES, default extracted/<version>/romfs-patches, 0 = none), the true-2K HeapDef overlay
-   (scripts/make_output_res_overlay.py) and the player's mods (TOTK_ROMFS_MODS, which the launcher sets to
-   <data>/mods/<version>; no manifest there = none). Each file can be replaced once, except that a mod file merged with the
-   build's edit takes the place of the build's overlay (overlay_load). An overlay file is opened when the
-   game opens it, so a mod can replace thousands of files (a dub's voice streams) without holding a descriptor each; the
-   file's identity (device, inode, size, modification time) is kept from the start check, and an open that finds another
-   file there stops the game instead of serving bytes nobody checked. scripts/make_mod_manifest.py writes a mod's manifest.
-   A line whose original SHA-256 is "-" adds a file the RomFS lacks (issue #48: The Second Quest adds 874): it is numbered
-   after the RomFS's own files (file_count + k, k in path order, added[]), opens and reads like a replacement, and its
-   folders exist for runtime_romfs_entry_type. The RomFS has no directory listing here, so nothing else needs to know. */
+/* Verify manifest sizes and hashes at startup. Open overlay files on demand to bound descriptor use,
+   and recheck their filesystem identity before serving them. A manifest's original hash is "-" for a new file. */
 typedef struct { uint64_t index,size; char *path; dev_t dev; ino_t ino; struct timespec mtime; char *name; char sha[65]; } Overlay;
 static Overlay *overlays; /* sorted by RomFS index after overlay_init */
 static size_t noverlay,overlay_cap;
@@ -200,10 +189,8 @@ static void sha_range(int fd,uint64_t offset,uint64_t size,const char *expected,
 }
 static uint64_t lower(const char *name);
 static int path_ok(const char *p);
-/* With mods set (the player's mods), a line whose original SHA-256 is that of an overlay loaded before it for the same path
-   (the build's romfs-patches) replaces that overlay: scripts/make_mod_manifest.py wrote it by applying the build's edit to the
-   mod's own file (issue #73: translations replace the UI archive the build patches for the quick-menu capture). Its
-   original is then the build's checked file, so the RomFS original is not read again. Any other collision stops the start. */
+/* A mod can replace a build overlay at the same path when its original hash matches the verified overlay.
+   scripts/make_mod_manifest.py records that hash after merging the build's edit into the mod. */
 static void overlay_load(const char *dir,int required,int mods) {
  char path[4096];need(snprintf(path,sizeof(path),"%s/manifest.tsv",dir)<(int)sizeof(path),"RomFS overlay path");FILE *m=fopen(path,"r");
  if(!m&&required){fprintf(stderr,"[totk] RomFS overlay: %s missing; build it with scripts/make_output_res_overlay.py <w>x<h>\n",path);runtime_fail("true-2K HeapDef overlay missing (make romfs-patches-out OUTPUT_RES=<w>x<h>)");}
@@ -243,17 +230,30 @@ static void added_init(void) {
   list[k]->index=file_count+k;added[k]=list[k]->name;}
  free(list);fprintf(stderr,"[totk] RomFS overlay: %zu files added to the RomFS\n",nadded);
 }
-/* The index of RomFS path p (an added file: file_count + k), or UINT64_MAX. */
-static uint64_t file_index(const char *p) {
- uint64_t i=lower(p);if(i<file_count&&!strcmp(p,entry_name(entry(i))))return i;
- size_t lo=0,hi=nadded;while(lo<hi){size_t m=lo+(hi-lo)/2;if(strcmp(added[m],p)<0)lo=m+1;else hi=m;}
- return lo<nadded&&!strcmp(added[lo],p)?file_count+lo:UINT64_MAX;
+static size_t added_lower_bound(const char *path) {
+ size_t lo = 0, hi = nadded;
+ while (lo < hi) {
+  size_t mid = lo + (hi - lo) / 2;
+  if (strcmp(added[mid], path) < 0) lo = mid + 1;
+  else hi = mid;
+ }
+ return lo;
 }
-/* 1 when a RomFS file or an added one lies under folder (path ending in '/'). */
-static int folder_exists(const char *folder) {if(directory_record_exists(folder))return 1;
- size_t n=strlen(folder);uint64_t i=lower(folder);if(i<file_count&&!strncmp(entry_name(entry(i)),folder,n))return 1;
- size_t lo=0,hi=nadded;while(lo<hi){size_t m=lo+(hi-lo)/2;if(strcmp(added[m],folder)<0)lo=m+1;else hi=m;}
- return lo<nadded&&!strncmp(added[lo],folder,n);
+/* Added files follow the original RomFS entries in the index. */
+static uint64_t file_index(const char *path) {
+ uint64_t original = lower(path);
+ if (original < file_count && !strcmp(path, entry_name(entry(original)))) return original;
+ size_t extra = added_lower_bound(path);
+ return extra < nadded && !strcmp(path, added[extra]) ? file_count + extra : UINT64_MAX;
+}
+/* Callers include the trailing slash so similarly named paths do not match. */
+static int folder_exists(const char *folder) {
+ if (directory_record_exists(folder)) return 1;
+ size_t length = strlen(folder);
+ uint64_t original = lower(folder);
+ if (original < file_count && !strncmp(entry_name(entry(original)), folder, length)) return 1;
+ size_t extra = added_lower_bound(folder);
+ return extra < nadded && !strncmp(added[extra], folder, length);
 }
 /* The overlay slot + 1 that replaces RomFS file i, or 0. */
 static uint32_t overlay_slot(uint64_t i) {size_t lo=0,hi=noverlay;while(lo<hi){size_t m=lo+(hi-lo)/2;if(overlays[m].index<i)lo=m+1;else hi=m;}return lo<noverlay&&overlays[lo].index==i?(uint32_t)(lo+1):0;}
@@ -267,8 +267,7 @@ static void overlay_init(void) {
   fprintf(stderr,"[totk] texture pack enabled: %s (8 GB memory layout)\n",texture_pack_dir);}
  const char *dir=getenv("TOTK_ROMFS_PATCHES");
 #ifdef GAME_OOT
- /* Ocarina of Time's romfs-patches hold only the shortened Kokiri opening (make_opening_overlay.py): a test-run
-    convenience, loaded with OOT_AUTO_SKIP_OPENING=1 (user 2026-11-10: players see the original opening). */
+ /* The default overlay shortens the Kokiri opening for test runs. Normal launches keep the original. */
  const char *opening=getenv("OOT_AUTO_SKIP_OPENING");
  if(!dir&&(!opening||strcmp(opening,"1")))fprintf(stderr,"[oot-opening] the original opening (OOT_AUTO_SKIP_OPENING=1 shortens it, for test runs)\n");
  else

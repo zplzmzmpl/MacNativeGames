@@ -1,37 +1,18 @@
 import AppKit
 import SwiftUI
 
-/// The first page: every game MNG Launcher builds, as cards. Each card can show a local cover or the installed game's
-/// app icon. It opens the installed game's actions or the Build page with that game chosen.
 struct HomePage: View {
     @EnvironmentObject var model: Model
-    @State private var chosen = HomePage.games[0]   // the case in the middle of the Cover Flow, by game (not by place:
-                                                    // a game built moves forward and stays the chosen one)
-    @State private var defaulted = false   // the first built game was chosen once, when the page first showed
-    @State private var gamePage: String?   // the page a case's back opened (T.gamePages), shown under the Cover Flow
-    @State private var launches = 0        // games started from a back: the Cover Flow grows the case over the stage
-    /// How the middle case opens (user 2026-11-19: "盒子 翻转 改成 盒子 打开", "旧方案 保留 可以切换"): book (its cover swings
-    /// open, the default) or turn (the whole case turns over, as before); MNG Launcher › Settings… (UsageStatsSettings).
+    @State private var chosen = GameCatalog.all[0]
+    @State private var didChooseInitialGame = false
+    @State private var gamePage: String?
+    @State private var launches = 0
     @AppStorage(CaseOpening.key) private var caseOpening = CaseOpening.book.rawValue
-    /// The stage's animations this many times slower, to watch them (user 2026-11-19: "右下角 放一个按钮 叫 慢速模式 可以
-    /// 选择 慢1 2 3 5 10 20 50倍 我要看动画效果"); for this run only, so it is never left slow by mistake.
     @State private var slowMotion = 1
-    /// The picture in depth from two layers, or one as before: the development build's switch, to compare (user
-    /// 2026-11-20: "mac 增加一个 开关 我可以对比 看效果"), off at first; the release draws one, as 1.1.0 (two compared
-    /// worse: "打开 更差"), and shows none of these switches ("只能我测试显示 发布版本 不显示").
     @AppStorage("depthLayers") private var depthLayers = false
-    /// How far the picture's depth reaches, the development build's choice (user 2026-11-20: "加一个“景深强度”选项
-    /// （0.05 现在、0.10、0.15）"); the release keeps CoverFront.depthReach.
     @AppStorage("depthReach") private var depthReach = 0.05
-    static let slowMotions = [1, 2, 3, 5, 10, 20, 50]
-    static let depthReaches = [0.05, 0.10, 0.15]
 
-    static let games = GameCatalog.all
-
-    /// The cases' order: the catalog's, the same as the iPhone's (user 2026-11-19: "顺序也一样"; until then the built
-    /// games came first, user 2026-11-17, which put the cases in a different order on each device).
-    private var order: [String] { Self.games }
-    /// Each case's picture, in the cases' order (the ones it has).
+    private let order = GameCatalog.all
     private var picturePaths: [String] {
         order.compactMap { game in GameCard.artwork(for: game, app: model.installed.first { $0.game == game })?.path }
     }
@@ -40,26 +21,24 @@ struct HomePage: View {
         Binding(get: { order.firstIndex(of: selected) ?? 0 }, set: { chosen = order[$0] })
     }
 
-    /// The first built game is open when the page shows (user 2026-11-12: "启动 app 默认选中第一个游戏").
     private func chooseFirst() {
-        if let built = model.homeGame {   // a build just finished: its game in the middle
-            chosen = built; defaulted = true; model.homeGame = nil
+        if let built = model.homeGame {
+            chosen = built
+            didChooseInitialGame = true
+            model.homeGame = nil
             return
         }
-        guard !defaulted, model.installedLoaded else { return }
-        guard let first = order.first(where: { g in model.installed.contains { $0.game == g } }) else { return }
+        guard !didChooseInitialGame, model.installedLoaded else { return }
+        guard let first = order.first(where: { game in model.installed.contains { $0.game == game } }) else { return }
         chosen = first
-        defaulted = true
+        didChooseInitialGame = true
     }
 
-    /// Add this game (under the middle case, and on the back of a game not built yet): the Build page with it chosen.
     private func open(_ game: String) {
         guard model.installedLoaded, !model.installed.contains(where: { $0.game == game }) else { return }
         model.buildGame(game)
     }
 
-    /// Whose job a box at the bottom shows (its own line says what the job is doing): the updated app's game, else
-    /// its file name (an app another program updates may not be in the list); a build's game from the Build page.
     private var jobGame: String {
         if let running = model.updating {
             return model.installed.first { $0.app == running }?.game.map(T.gameName)
@@ -69,7 +48,7 @@ struct HomePage: View {
     }
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {   // no scroll bar beside the stage (user 2026-11-18: "去掉 滚动条")
+        ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 14) {
                     Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 56, height: 56)
@@ -80,19 +59,15 @@ struct HomePage: View {
                     Spacer()
                     LauncherUpdateButton()
                 }
-                LauncherUpdateFailure()   // why the update did not happen, with the plain download
-                // The games as the iPod classic's Cover Flow (user 2026-11-17): every one is reached by the arrows,
-                // the arrow keys, a drag or a click on a side cover, at any window width
+                LauncherUpdateFailure()
                 let cases = order
-                // no arrow buttons (user 2026-11-19: "mac 左右箭头去掉"): the arrow keys, a drag, a click on a side case
-                // and the trackpad's swipe move the cases
                 CoverFlow(count: cases.count, index: center, launches: launches, name: { T.gameName(cases[$0]) },
                           arrows: false, opening: CaseOpening(rawValue: caseOpening) ?? .book,
                           inside: { i in
                               let game = cases[i]
                               return GameCard.artwork(for: game, app: model.installed.first { $0.game == game })?.picture
                           },
-                          cartridge: { i in model.installed.contains { $0.game == cases[i] } },   // built: its cartridge
+                          cartridge: { i in model.installed.contains { $0.game == cases[i] } },
                           slow: Paths.isRelease ? 1 : Double(slowMotion)) { i in
                     let game = cases[i]
                     GameCard(game: game, app: model.installed.first { $0.game == game }, loading: !model.installedLoaded,
@@ -100,7 +75,6 @@ struct HomePage: View {
                 } spine: { i in
                     CaseSpine(game: cases[i])
                 } back: { i, live in
-                    // the case turned over (scheme A, user 2026-11-17): the game's actions on its back
                     let game = cases[i]
                     CaseBack(title: T.gameName(game)) {
                         if let app = model.installed.first(where: { $0.game == game }) {
@@ -110,7 +84,6 @@ struct HomePage: View {
                         }
                     }
                 } detail: { i, live in
-                    // the case opened over the stage ("左边是封面 右边现在的 按钮"): the same actions, laid out wide
                     let game = cases[i]
                     if let app = model.installed.first(where: { $0.game == game }) {
                         GameActions(app: app, section: $gamePage, live: live, wide: true) { launches += 1 }.id(app.app)
@@ -118,51 +91,14 @@ struct HomePage: View {
                         EmptyBack(ready: model.installedLoaded, live: live, wide: true, name: T.gameName(game)) { open(game) }
                     }
                 }
-                .overlay(alignment: .bottomTrailing) {   // 慢速模式, the stage's bottom-right corner
-                    // a Launcher built here only, never the release players get (user 2026-11-19: "龟速模式 按钮 只能我
-                    // 开发版 看到 用户 不能看到")
+                .overlay(alignment: .bottomTrailing) {
                     if !Paths.isRelease {
-                    HStack(spacing: 8) {
-                    Toggle(T.depthLayers, isOn: $depthLayers)
-                        .toggleStyle(.switch).controlSize(.small)
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(.black.opacity(0.45), in: Capsule())
-                        .foregroundStyle(.white)
-                        .environment(\.colorScheme, .dark)
-                    Menu {
-                        Picker(T.depthReach, selection: $depthReach) {
-                            ForEach(Self.depthReaches, id: \.self) { r in Text(String(format: "%.2f", r)).tag(r) }
-                        }
-                        .pickerStyle(.inline)
-                    } label: {
-                        Label("\(T.depthReach) \(String(format: "%.2f", depthReach))", systemImage: "cube.transparent")
-                    }
-                    .menuStyle(.borderlessButton).fixedSize()
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(.black.opacity(0.45), in: Capsule())
-                    .foregroundStyle(.white)
-                    .environment(\.colorScheme, .dark)
-                    Menu {
-                        Picker(T.slowMotion, selection: $slowMotion) {
-                            ForEach(Self.slowMotions, id: \.self) { n in Text(T.slowMotionTimes(n)).tag(n) }
-                        }
-                        .pickerStyle(.inline)
-                    } label: {
-                        Label(slowMotion == 1 ? T.slowMotion : "\(T.slowMotion) ×\(slowMotion)", systemImage: "tortoise")
-                    }
-                    .menuStyle(.borderlessButton).fixedSize()
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(.black.opacity(0.45), in: Capsule())
-                    .foregroundStyle(.white)
-                    .environment(\.colorScheme, .dark)
-                    }
-                    .padding(12)
+                        CoverFlowDebugControls(depthLayers: $depthLayers, depthReach: $depthReach, slowMotion: $slowMotion)
+                            .padding(12)
                     }
                 }
                 .environment(\.depthLayers, !Paths.isRelease && depthLayers)
                 .environment(\.depthReach, Paths.isRelease ? DepthReachKey.defaultValue : CGFloat(depthReach))
-                // nothing under the stage: no name nor platforms (user 2026-11-19: "去掉 下面这个说明"), no add button
-                // ("这个按钮 去掉 不是盒子里的": the opened case has its own)
                 if let error = model.installedError {
                     Label(T.appsScanFailed(error), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                         .textSelection(.enabled)
@@ -184,7 +120,6 @@ struct HomePage: View {
                     }
                     .id(app.app + id)
                 }
-                // this game's update, started from its back: its progress and Cancel under the Cover Flow
                 if let app = shown, model.updating == app.app {
                     GroupBox { ActionSection(updateOnly: true).frame(maxWidth: .infinity, alignment: .leading).padding(6) }
                 }
@@ -196,7 +131,6 @@ struct HomePage: View {
                             .frame(maxWidth: .infinity, alignment: .leading).padding(6)
                     }
                 }
-                // a build from the Build page: after 返回 its progress and its Cancel show here too (else greyed buttons, no word why)
                 if model.updating == nil, model.jobRunning {
                     GroupBox {
                         VStack(alignment: .leading, spacing: 10) { Text(jobGame).font(.title3.weight(.semibold)); ActionSection() }
@@ -234,8 +168,7 @@ struct GameCard: View {
     var cover = false
     let tap: () -> Void
 
-    /// The icon file of each app, read from its Info.plist once (again when the Info.plist changes): a case is drawn on
-    /// every frame of a swipe (user 2026-11-19, "mac 也要这样优化吗" "改").
+    // Cache the icon path to avoid rereading Info.plist on each animation frame.
     @MainActor private static var iconPaths: [String: (stamp: Date?, path: String)] = [:]
 
     @MainActor static func artwork(for game: String, app: InstalledReport.App?) -> CoverImages.Cover? {
@@ -246,8 +179,6 @@ struct GameCard: View {
 
     @MainActor private static func appIconPath(of app: InstalledReport.App?) -> String? {
         guard let app else { return nil }
-        // the icon the app's Info.plist names (Odyssey: OdysseyIcon, Animal Crossing: AnimalCrossingIcon), else AppIcon
-        // (2026-11-18: Odyssey's case showed no picture, the Launcher looked only for AppIcon.icns)
         let bundle = URL(fileURLWithPath: app.app)
         let plist = bundle.appendingPathComponent("Contents/Info.plist")
         let stamp = (try? FileManager.default.attributesOfItem(atPath: plist.path))?[.modificationDate] as? Date
@@ -308,7 +239,7 @@ struct GameCard: View {
                         Spacer() }
                     Spacer()
                     Text(T.addGame).font(.callout.weight(.medium)).foregroundStyle(.white)
-                } else if app != nil {
+                } else {
                     HStack(alignment: .bottom) {
                         Spacer()
                         Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.black)
@@ -335,13 +266,11 @@ struct GameCard: View {
             .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
         }
         .buttonStyle(.plain)
-        .help(loading ? T.findingApps : app == nil ? T.addGameHelp(T.gameName(game)) : app!.app)
+        .help(loading ? T.findingApps : (app?.app ?? T.addGameHelp(T.gameName(game))))
     }
 }
 
-/// What can be done with a built game: the fastest update that fits (or a full build), its pages; the update's progress.
-/// What a built game's case back shows, kept per app (scheme A, user 2026-11-17): the Cover Flow draws the back, its
-/// reflection, and lays the live one on top, three views that must show the same start status and switches.
+/// Share the start status and switches between the live case, its drawn copy, and its reflection.
 @MainActor final class GameCardState: ObservableObject {
     private static var cards: [String: GameCardState] = [:]
     static func of(_ app: String) -> GameCardState {
@@ -358,10 +287,7 @@ struct GameCard: View {
     private(set) var loaded = false   // the switches were read once
     private var loading: Task<Void, Never>?
 
-    /// Reads the card's switches (tools/builder_jobs memory_saver.py; one Python process each), one read at a time.
-    /// Done before the case opens (preload): user 2026-11-19, "mac 第一次打开 这些按钮在动 而且卡，第二次 就好了": read
-    /// as the case opened, the two processes ran during the opening animation and the switches appeared when they
-    /// answered, pushing the buttons under them down.
+    /// Share an in-flight read so the case copies see the switches at the same time.
     func loadSwitches(_ app: String) async {
         if let loading { await loading.value; return }
         let task = Task { @MainActor in
@@ -402,11 +328,6 @@ struct GameActions: View {
     /// Laid out for the case opened over the stage (CaseDetail): the game's name and platforms on top, larger type and
     /// controls, the pages in one row; on the case's back (false) small, in one narrow column.
     let wide: Bool
-    /// Every button the column's whole width, so their edges line up (user 2026-11-19: "按钮 居然 不整齐 不居中", in the
-    /// opened case's tray, one case wide): opened, the column is at most `column` wide (user 2026-11-17: "按钮 不要 无限长"),
-    /// at the left like the text ("极速更新 不要居中了"; the start alone sits bottom right, as wide); on the narrow back,
-    /// its whole width.
-    private var buttonWidth: CGFloat { .infinity }
     static let column: CGFloat = 300
 
     init(app: InstalledReport.App, section: Binding<String?>, live: Bool, wide: Bool = false, started: @escaping () -> Void = {}) {
@@ -460,13 +381,11 @@ struct GameActions: View {
     /// only Play passes (the 16x ground) go with it, and interpolation waits for the GPU check. The others open as apps.
     private var startsWithSettings: Bool { Model.pages(app.game).contains("settings") }
 
-    /// The big green start (user 2026-11-12); Return on the turned-over case. Opened, it sits in the bottom-right corner
-    /// (user 2026-11-17: "启动游戏按钮 放在 黑色背景 右下角"); on the narrow back, first under the version.
     private var startButton: some View {
         Button(action: start) {
             Label(gameLaunch.running.contains(launchKey) ? T.gameRunning : T.startGame, systemImage: "play.fill")
                 .font((wide ? Font.title3 : .callout).weight(.semibold))
-                .frame(maxWidth: buttonWidth).padding(.vertical, wide ? 4 : 0)
+                .frame(maxWidth: .infinity).padding(.vertical, wide ? 4 : 0)
         }
         .frame(maxWidth: wide ? Self.column : .infinity)
         .buttonStyle(.borderedProminent).tint(.green).controlSize(.large)
@@ -521,49 +440,43 @@ struct GameActions: View {
                     startButton
                     if !startStatus.isEmpty { Text(startStatus).font(.caption2).foregroundStyle(.secondary) }
                 }
-                // under the start, any time, game running or not: it counts from the game's next start (user 2026-11-16)
                 if let saver, saver.available {
                     Toggle(T.memorySaver, isOn: Binding(get: { saver.on }, set: { setSaver($0) }))
                         .help(T.memorySaverHelp)
                     if let w = saver.unknown_word { Text(T.memorySaverUnknown(w)).font(.caption2).foregroundStyle(.orange) }
                 }
-                // user 2026-11-16: "诊断模式 也改成 CheckBox"; not in the players' download (user 2026-11-17: "正式下载版
-                // 也去掉 诊断模式"), except while it is still on from an earlier Launcher, so it can be turned off
+                // Let release users turn off diagnostics enabled by an earlier Launcher.
                 if let diagnostics, diagnostics.available, !Paths.isRelease || diagnostics.on {
                     Toggle(T.diagnostics, isOn: Binding(get: { diagnostics.on }, set: { setDiagnostics($0) }))
                         .help(T.diagnosticsHelp)
                 }
                 if !saverNote.isEmpty { Text(saverNote).font(.caption2).foregroundStyle(.secondary) }
-                // One button named after the update this app can have (user 2026-11-12): express, fast, or a full build
-                // from its game files (the build page, this game chosen).
-                let busy = model.phase == .building || model.phase == .cancelling
+                let busy = model.jobRunning
                 switch app.kind {
                 case "express", "fast":
-                    Button { model.update(app) } label: { Text(T.updateButton(app.kind)).frame(maxWidth: buttonWidth) }
+                    Button { model.update(app) } label: { Text(T.updateButton(app.kind)).frame(maxWidth: .infinity) }
                         .buttonStyle(.borderedProminent).disabled(busy)
                 case "full":
-                    Button { if let g = app.game { model.buildGame(g) } } label: { Text(T.updateButton(app.kind)).frame(maxWidth: buttonWidth) }
+                    Button { if let game = app.game { model.buildGame(game) } } label: { Text(T.updateButton(app.kind)).frame(maxWidth: .infinity) }
                         .buttonStyle(.borderedProminent).disabled(busy)
                 default:
-                    EmptyView()   // the reason above says why it cannot be updated now
+                    EmptyView()
                 }
-                if app.shaders == "title" {   // a quick app: the rest of its shaders, made while it is not played (user 2026-11-13)
-                    Button { model.updateShaders(app) } label: { Text(T.fillShaders).frame(maxWidth: buttonWidth) }
+                if app.shaders == "title" {
+                    Button { model.updateShaders(app) } label: { Text(T.fillShaders).frame(maxWidth: .infinity) }
                         .buttonStyle(.borderedProminent).disabled(busy)
                     Text(T.quickApp).font(.caption2).foregroundStyle(.secondary)
                 }
-                if model.pageApps.contains(where: { $0.app == app.app }) {   // the pages serve these games only
-                    // three a row: the opened case's tray is one case wide (user 2026-11-19, "快…" cut off in six)
+                if model.pageApps.contains(where: { $0.app == app.app }) {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 5), count: 3), spacing: wide ? 8 : 5) {
                         ForEach(T.gamePages.filter { Model.pages(app.game).contains($0.0) }, id: \.0) { id, label in
-                            // under the Cover Flow, not a page of its own (user 2026-11-12); pressed again, it closes
                             Button { section = section == id ? nil : id } label: { Text(label).frame(maxWidth: .infinity) }
                                 .buttonStyle(.bordered).tint(section == id ? .accentColor : nil)
                         }
-                        if Model.quickGames.contains(app.game ?? "") {   // 快速启动, after the game's pages (user 2026-11-15)
+                        if Model.quickGames.contains(app.game ?? "") {
                             Button { model.quickStart(app) } label: { Text(T.quickStart).frame(maxWidth: .infinity) }
                                 .buttonStyle(.bordered).help(T.quickStartHelp)
-                                .disabled(model.phase == .building || model.phase == .cancelling)
+                                .disabled(busy)
                         }
                     }
                 }

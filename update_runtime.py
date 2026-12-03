@@ -256,11 +256,7 @@ def shared_list_games():
 
 
 def newest_shader_list(game, work, given=None):
-    """The shared shader list an update brings the app up to (user 2026-11-17: "极速更新也要补新着色器（包含 检查着色器的
-    功能）"): the game's newest on GitHub, the one the Launcher's Check shaders reads (shader_update.download), so an
-    express update leaves nothing for that check to find. In a released Launcher (no network needed), offline, or when
-    the download fails, the list of this code, with the reason in the log (shader_update.newest); given (--list) a file
-    instead. Returns (file, where it came from)."""
+    """Return the requested shader list and its origin, using shader_update's offline fallback."""
     import shader_update
     if given:
         return Path(given).expanduser().resolve(), 'given with --list'
@@ -615,15 +611,11 @@ def oot_inputs_current(info):
 
 
 def plan(app, work=None, *, check_current=False):
-    """Which of the three updates the app needs, found by the checks main() makes before it touches anything, and nothing
-    is changed (--plan; MNG Launcher runs the fastest that fits, user 2026-11-12: "不要用最慢的形式打包"):
-      express  update_runtime.py "<app>"         no game files or keys
-      fast     update_runtime.py "<app>" --seed  new startup shaders from the work folder's files
-      full     build_app.py with the game files and keys
-      current  the Launcher already installed these inputs (when check_current is requested)
-      error    the app records a work folder on a disk that is not connected, or an Ocarina of Time app on a Mac
-               without Xcode's Metal compiler (reason says what to do)
-    with the reason in words, the game, its version and the work folder."""
+    """Choose an update without writing to the app or work folder.
+
+    An express update can reuse the seed. A fast update rebuilds shaders from the work folder.
+    A full build needs the game files and keys.
+    """
     app = Path(app).expanduser().resolve()
     def result(kind, reason, **extra):
         return {'app': str(app), 'kind': kind, 'reason': reason, **extra}
@@ -631,36 +623,34 @@ def plan(app, work=None, *, check_current=False):
         info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
     except (OSError, ValueError):
         return result('full', f'{app.name} is not a Mac app (no readable Contents/Info.plist)')
-    def work_folder(name):
-        return (Path(work).expanduser().resolve(), 'given') if work else build_app.recorded_work_folder(app, name)
     if info.get('CFBundleExecutable') != 'OcarinaOfTime':
         return result('error', 'This fork updates only Ocarina of Time')
     try:
-        folder, why = work_folder('OcarinaOfTime_build')
+        if work:
+            folder, why = Path(work).expanduser().resolve(), 'given'
+        else:
+            folder, why = build_app.recorded_work_folder(app, 'OcarinaOfTime_build')
     except BuildError as e:
         return result('error', str(e), game='oot')
-    # its update compiles shader libraries with Xcode's Metal compiler (build_shader_libs.py stops without it), which
-    # the command line tools alone do not have: said here, so no update starts that would stop there (user 2026-11-17)
+    details = {'game': 'oot', 'work': str(folder), 'work_why': why}
     if build_app.metal_compiler() is None:
         return result('error', 'Ocarina of Time compiles its shaders with Xcode\'s Metal compiler: install the full Xcode '
                       'and its Metal toolchain (Xcode > Settings > Components > Metal Toolchain, or xcodebuild '
-                      '-downloadComponent MetalToolchain)', game='oot', work=str(folder), work_why=why)
-    blocker = oot_update_blocker(folder, app)   # the checks its update makes before it touches anything
-    # a new translation chain or translator: the work folder translates every shader again, no game files or keys
-    # (the fast update; user 2026-11-17: "oot 加上"); only what that cannot mend needs the full build
+                      '-downloadComponent MetalToolchain)', **details)
+    blocker = oot_update_blocker(folder, app)
     fast = bool(blocker and not oot_update_blocker(folder, app, remake=True))
     if blocker and not fast:
-        return result('full', f'Ocarina of Time: {blocker}', game='oot', work=str(folder), work_why=why)
+        return result('full', f'Ocarina of Time: {blocker}', **details)
     if check_current and oot_inputs_current(info):
         from tools.builder_jobs.text import t
         return result('current', t('Up to date. The current source, shaders and pipelines are installed.',
                                    '已是最新，当前源码、着色器和管线清单均已应用。'),
-                      game='oot', work=str(folder), work_why=why)
+                      **details)
     if fast:
         return result('fast', 'Ocarina of Time: the startup shaders are of another translation chain or translator: every shader '
-                      'is translated again from the work folder (no game files or keys)', game='oot', work=str(folder), work_why=why)
+                      'is translated again from the work folder (no game files or keys)', **details)
     return result('express', 'Ocarina of Time: its shaders are of this repository\'s translation chain and its modules this repository\'s rewrites',
-                  game='oot', work=str(folder), work_why=why)
+                  **details)
 
 
 def check_installed(app, game, logs, replaced):

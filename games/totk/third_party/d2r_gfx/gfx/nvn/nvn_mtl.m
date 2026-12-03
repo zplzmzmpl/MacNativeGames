@@ -4239,10 +4239,18 @@ static void wb_note(const tex_t *t) {
     nvn_dirty_protect(t->mem, t->L.size);
     pthread_mutex_lock(&g_smu);
     wb_ent *e = nvn_hm_get(&g_wb, &k);
-    if (e) { e->stamp = stamp; e->render_order = ++g_wb_render_order; e->t = *t; wb_snap(e); BOTW_WB_NOTED(e, k) pthread_mutex_unlock(&g_smu); return; }
-    e = calloc(1, sizeof *e); if (!e) MDIE("write-back record");
-    e->t = *t; e->stamp = stamp; e->render_order = ++g_wb_render_order; e->obj = (void *)CFBridgingRetain(o); wb_snap(e); BOTW_WB_NOTED(e, k)
-    nvn_hm_put(&g_wb, &k, e);
+    int new_entry = !e;
+    if (new_entry) {
+        e = calloc(1, sizeof *e);
+        if (!e) MDIE("write-back record");
+        e->obj = (void *)CFBridgingRetain(o);
+    }
+    e->t = *t;
+    e->stamp = stamp;
+    e->render_order = ++g_wb_render_order;
+    wb_snap(e);
+    BOTW_WB_NOTED(e, k)
+    if (new_entry) nvn_hm_put(&g_wb, &k, e);
     pthread_mutex_unlock(&g_smu);
 }
 /* A write-back lands in guest memory only while the whole texture lies in a live memory pool, and with g_mu held, which
@@ -4374,16 +4382,6 @@ void mtl_wb_storage_reused(const uint8_t *mem, uint64_t n) {
     static _Atomic uint64_t seen; if (atomic_fetch_add(&seen, (uint64_t)nl) < 8) MLOG("[writeback] a new texture object over %p (%llu bytes): %d earlier renderings written back first", (const void *)mem, (unsigned long long)n, nl);
     wb_write_list(list, nl, 0);
 }
-/* A finalized serial's texture made again (a texture-pool slot or a recording still names it; its host texture went with
-   nvnTextureFinalize, mtl_tex_release): on hardware the descriptor reads the memory, which holds the GPU's rendering. Here
-   that rendering may still be only in the Metal texture its write-back record keeps (wb_note; nothing writes it back until
-   an invalidate or a new texture object over the memory), and an upload from the pool bytes made the texture from bytes
-   the rendering never reached. Ocarina of Time's terrain tile normal maps (260x260 RG8, 9 levels): user-tile-1 2026-12-03,
-   ser=605922 rendered at f20253 and made again at f74683 from the pool bytes with no write-back in between; 2026-12-02 a
-   ground of crossed streaks from a tile normal map all zero in memory and in Metal, until a reload. The newest pending
-   rendering of exactly this memory and layout is taken instead (in queue order, so even one still running is read after
-   it), unless the CPU wrote the memory since (its bytes are newer: as wb_write_list decides). The record stays, so an
-   invalidate still writes the rendering back. Returns a strong reference, or nil: upload from the pool bytes. */
 static int wb_same_texture_layout(const tex_t *a, const tex_t *b) {
     const nvn_texdesc *d = &a->d, *other = &b->d;
     return a->mem == b->mem && a->pool == b->pool && a->L.size == b->L.size &&
@@ -4394,6 +4392,9 @@ static int wb_same_texture_layout(const tex_t *a, const tex_t *b) {
            d->swizzle_b == other->swizzle_b && d->swizzle_a == other->swizzle_a;
 }
 static _Atomic uint64_t g_wb_adopted;
+/* A pool slot or recording can reference a finalized texture before the render reaches pool memory.
+   Reuse the newest compatible GPU render if the CPU bytes have not changed. Queue ordering covers
+   pending work, and the record stays available for write-back on invalidation. */
 static id<MTLTexture> wb_pending_render(const tex_t *t, uint64_t *from_serial) {
     if (!t->mem || !t->L.size || !atomic_load(&g_wb_on) || !serial_is_dead(t->serial)) return nil;
     id<MTLTexture> mt = nil; uint64_t stamp = 0, ser = 0; uint8_t *snap = NULL; uint32_t snap_n = 0;
@@ -6053,17 +6054,23 @@ static void *tex_mtl_p(const tex_t *ct) {
             else { free(pk->edge); pk->edge = NULL; }   // TOTK (#90): the bytes kept belong to the upload that failed
             return (__bridge void *)pk->tex;
         }
-        { uint64_t from = 0; id<MTLTexture> rendered = wb_pending_render(t, &from);   // a finalized serial made again: its rendering, not stale pool bytes
-          if (rendered) {
-              TILELOG(t, "made again from the pending GPU render of ser=%llu (not the pool bytes)", (unsigned long long)from);
-              NvPkg *npk = [NvPkg new]; pk = npk;
-              pk->lo = (uintptr_t)t->mem; pk->hi = pk->lo + t->L.size; BOTW_PKG_WB_SEEN(pk)
-              pk->tex = rendered; pk->stamp = pk->seen = nvn_dirty_now(); pk->csub = g_sub_serial;
-              pk->owned = 1;   // the GPU's content: never re-uploaded over, never recycled by NvPkg's dealloc (the write-back record still holds it)
-              serial_put(t->serial, pk);
-              if (serial_is_dead(t->serial)) dead_put_note(t);
-              return (__bridge void *)pk->tex;
-          } }
+        uint64_t from = 0;
+        id<MTLTexture> rendered = wb_pending_render(t, &from);
+        if (rendered) {
+            TILELOG(t, "made again from the pending GPU render of ser=%llu (not the pool bytes)", (unsigned long long)from);
+            pk = [NvPkg new];
+            pk->lo = (uintptr_t)t->mem;
+            pk->hi = pk->lo + t->L.size;
+            BOTW_PKG_WB_SEEN(pk)
+            pk->tex = rendered;
+            pk->stamp = pk->seen = nvn_dirty_now();
+            pk->csub = g_sub_serial;
+            // A pending write-back can still own the texture, so keep it out of the recycle path.
+            pk->owned = 1;
+            serial_put(t->serial, pk);
+            if (serial_is_dead(t->serial)) dead_put_note(t);
+            return (__bridge void *)pk->tex;
+        }
         TILELOG(t, "first upload from the pool bytes");
         NvPkg *npk = [NvPkg new]; pk = npk;
         pk->lo = (uintptr_t)t->mem; pk->hi = pk->lo + t->L.size; BOTW_PKG_WB_SEEN(pk)
