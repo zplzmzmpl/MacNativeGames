@@ -1,5 +1,14 @@
 # 更新记录
 
+## 2026-12-03 · 《时之笛》上游同步和本机版 Launcher 1.1.18
+
+- **地形渲染。** 销毁后重新创建的地形纹理可复用同一布局下尚未写回的最新 GPU 渲染结果。布局不匹配或 CPU 已更新纹理数据时，仍从内存池读取。修复地形法线贴图读到旧数据造成的交叉条纹。 [上游纹理修复](https://github.com/ly05010419/MacNativeGames/commit/ed067d8106d8777e2afcc341cc9b06ad19029375)
+- **诊断日志。** 快速打包版和开启诊断模式的完整版默认记录 260×260 地形纹理的上传、渲染和写回。显式设置的 `DM_NVN_TILELOG` 值优先。 [上游诊断日志](https://github.com/ly05010419/MacNativeGames/commit/6888d58fb05e9be88a6755270f271e3e94bf04c0)
+- **不限帧模式。** macOS 默认上限从 144 FPS 提高到 165 FPS。可用 `TOTK_UNCAPPED_HZ` 调整，最高为 240 FPS。 [上游帧率改动](https://github.com/ly05010419/MacNativeGames/commit/c4aa1edfb47ff9bfab237d7c0ee19d7902016a77)
+- **同步范围。** 合入 Issue 列出的三项桌面运行时改动。上游 Launcher 的封面与版本说明属于多游戏界面，跳过。 [上游比较](https://github.com/ly05010419/MacNativeGames/compare/4352aaf7b31cc32aaf8959057bc544dd0e9e8a5d...ed067d8106d8777e2afcc341cc9b06ad19029375) · [Issue #9](https://github.com/zplzmzmpl/MacNativeGames/issues/9)
+- **本机验证。** `make check` 的 1,036 项 Python 测试中，1,019 项通过、16 项跳过，欧洲葡萄牙语用例为预期失败。14 项 C 检查通过。在 Apple M5 上启用 Metal API 校验，`probe-gpu-writeback` 通过 22 项检查，覆盖重建后读回最新 GPU 像素、保留后续 CPU 写入及按渲染顺序写回。 [回归测试步骤](README.md#运行回归测试)
+- **本机安装。** 从 `015d26e4` 构建 Launcher 1.1.18，已替换并确认窗口打开。校验了应用签名、内置源码和离线包哈希。两个内置程序均为 arm64，最低系统版本为 macOS 26.0。游戏 App 更新和游戏内长时间游玩待验证。 [内置源码提交](https://github.com/zplzmzmpl/MacNativeGames/commit/015d26e4ede90e37026a3551605d6baf669475cf)
+
 ## 2026-12-02 · 《时之笛》上游同步和本机版 Launcher 1.1.17
 
 - **锁帧和显示节拍。** 新增 45 FPS 档位。90 Hz 显示器每两次刷新显示一帧，刷新率无法被 45 整除时由游戏时钟计时。显示链路会让跨多次刷新的画面至少持续一个完整出图周期，减少延迟帧引起的长短帧交替。可用 `DM_PRESENT_HOLD=0` 恢复原来的呈现方式。 [显示节拍修复](https://github.com/ly05010419/MacNativeGames/commit/489aa4d42293d93f57951a0d3f303bf0ad4bbb67) · [45 FPS 档位](https://github.com/ly05010419/MacNativeGames/commit/4352aaf7b31cc32aaf8959057bc544dd0e9e8a5d)
