@@ -1,3 +1,83 @@
+#ifdef GAME_OOT
+static int wb_probe_recreated_terrain(void) {
+    tex_t tile = {.serial = 0xffffff80, .d = {.target = 1, .format = NVN_FORMAT_RG8, .flags = NVN_TEXTURE_FLAGS_MINIMAL_LAYOUT, .width = 260, .height = 260,
+        .depth = 1, .levels = 9, .swizzle_r = 2, .swizzle_g = 3, .swizzle_b = 4, .swizzle_a = 5}};
+    nvn_tex_layout(&tile.d, &tile.L);
+    size_t page = (size_t)getpagesize(), span = (tile.L.size + page) & ~(page - 1);
+    if (tile.L.size > WB_SNAP_MAX || !(tile.L.size % page)) MDIE("terrain recreation probe needs a snapshot and a shared boundary page");
+    uint8_t *memory = mmap(NULL, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (memory == MAP_FAILED) MDIE("terrain recreation probe mmap");
+    pool_t pool = {.mem = memory, .size = span, .flags = NVN_MEMORY_POOL_FLAGS_CPU_CACHED};
+    tile.mem = memory;
+    tile.pool = &pool;
+    mtl_pool_add(memory, span);
+    nvn_dirty_add_range(memory, span);
+    mtl_reg_tex(1, &tile, NULL);
+
+    id<MTLTexture> latest = nil;
+    uint64_t before = nvn_dirty_now();
+    for (unsigned i = 0; i < 2; i++) {
+        tex_t render = tile;
+        render.serial += i;
+        MTLTextureDescriptor *desc = tex_desc(&render, 1);
+        desc.usage |= MTLTextureUsageRenderTarget;
+        latest = [g_dev newTextureWithDescriptor:desc];
+        if (!latest) MDIE("terrain recreation probe texture");
+        res_add(latest);
+        serial_put(render.serial, latest);
+        mtl_sub_begin();
+        op_hdr end = {OP_END, 8}; mtl_exec((const uint8_t *)&end);
+        MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
+        pass.colorAttachments[0].texture = latest;
+        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(i ? 1 : 0, i ? 0 : 1, 0, 1);
+        pass.renderTargetWidth = pass.renderTargetHeight = tile.d.width;
+        enc_r_end(enc_r_begin(pass));
+        wb_note(&render);
+        mtl_sub_commit();
+    }
+    if (nvn_dirty_now() != before) MDIE("terrain recreation probe needs two renders at the same CPU stamp");
+    mtl_tex_release(&tile);
+    if (!serial_is_dead(tile.serial)) MDIE("terrain recreation probe dropped the texture slot");
+
+    uint64_t from = 0;
+    tex_t mismatch = tile;
+    mismatch.d.swizzle_r = 3;
+    if (wb_pending_render(&mismatch, &from)) MDIE("terrain recreation ignored a different swizzle");
+
+    dm_guest_write_prepare(memory + tile.L.size, 1);
+    memory[tile.L.size] = 23;  // a nearby write marks the page dirty, but leaves the tile itself unchanged
+    id<MTLBuffer> pixel = probe_buf(256);
+    mtl_sub_begin();
+    id<MTLTexture> adopted = (__bridge id<MTLTexture>)tex_mtl_p(&tile);
+    NvPkg *wrapper = serial_get(tile.serial);
+    if (adopted != latest || !wrapper->owned || memory[0] != 0) MDIE("terrain recreation missed the newest pending GPU render");
+    enc_b_copy_texture_buffer(blit(), adopted, 0, 0, MTLOriginMake(0, 0, 0), MTLSizeMake(1, 1, 1), pixel, 0, 256, 256);
+    mtl_sub_commit();
+    mtl_finish();
+    const uint8_t *value = pixel.contents;
+    if (value[0] != 255 || value[1] != 0) MDIE("terrain recreation read stale pixels");
+
+    serial_del(tile.serial);
+    dm_guest_write_prepare(memory, 1);
+    memory[0] = 42;
+    if (wb_pending_render(&tile, &from)) MDIE("terrain recreation discarded a newer CPU write");
+    if (g_wb.n != 2) MDIE("terrain recreation consumed the pending write-back records");
+    memory[0] = 0;
+    mtl_wb_storage_reused(memory, tile.L.size);
+    if (g_wb.n || memory[0] != 255 || memory[1] != 0) MDIE("terrain recreation wrote the older render back to memory");
+    mtl_reg_tex(1, NULL, NULL);
+    serial_del(tile.serial + 1);
+    nvn_dirty_remove_range(memory);
+    mtl_pool_del(memory);
+    res_remove(pixel);
+    mtl_finish();
+    munmap(memory, span);
+    return 8;
+}
+#endif
+
 /* Production write-back regression: fake-shared pages must not discard a terrain normal map; the CPU's own changes
    must still win. BotW additionally exercises the tiny-target completion path on real GPU clears, without an invalidate,
    and the grass masks that land on completion once learned.
@@ -57,6 +137,9 @@ int mtl_probe_writeback(void) {
     if (g_wb.n) MDIE("writeback lifetime probe: re-enabling restored stale entries");
     checked++;
     mtl_finish(); munmap(backing, page * 3);
+#ifdef GAME_OOT
+    checked += wb_probe_recreated_terrain();
+#endif
 #ifdef GAME_BOTW
     mtl_init();
     tex_t t = {.serial = 0xffffffa9, .d = {.width = 1, .height = 1, .depth = 1, .levels = 1,

@@ -16,7 +16,7 @@ void runtime_gpu_path_probe(const char *which) {
         !strcmp(which,"probe-gpu-sured") ? "Ampere surface reduction: native image atomics, concurrent lanes, integer operations, byte/pixel addressing and ignored out-of-bounds coordinates" :
         !strcmp(which,"probe-gpu-mesh-batch") ? "immutable GPU count/firstTask snapshots, future-draw batching, tracked CPU/GPU writers and native mesh ownership" : !strcmp(which,"probe-gpu-mesh") ? "native mesh/fragment linkage, existing primitive varyings and zero-initialized missing float/integer outputs, production Metal 4 FIFO pixel readback" :
         !strcmp(which,"probe-gpu-f2ip") ? "Ampere F2IP: GPU conversion and packing, ties, saturation, infinities, NaN, source/destination aliasing, register and constant sources" :
-        !strcmp(which, "probe-gpu-writeback") ? "terrain exact snapshots and BotW tiny GPU render completion write-back, CPU overwrite protection and padding" :
+        !strcmp(which, "probe-gpu-writeback") ? "terrain snapshots, pool lifetime, and finalized texture recreation from the newest GPU rendering with CPU overwrite protection" :
         !strcmp(which, "probe-gpu-sampler-border") ? "production VS/FS sampler border colour switching, mixed addressing and GPU readback" :
         !strcmp(which, "probe-gpu-texels-region") ? "production texel GPU region read/write, pitch guards, packed/block formats, mip/layer/volume, overlap fallback and CPU/Metal mirror visibility" :
         !strcmp(which, "probe-gpu-pool-retire") ? "removed pool wrappers release before outer autorelease drain; seven scope controls and 64 GPU readback/retirement cycles" :
