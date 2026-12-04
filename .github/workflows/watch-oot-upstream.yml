@@ -9,12 +9,12 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Report matches without opening an issue
+        description: Report matches without creating an issue or advancing the scan cursor
         type: boolean
         default: false
 
 permissions:
-  contents: read
+  contents: write # Persist the cursor on automation/oot-upstream-cursor.
   issues: write
 
 concurrency:
@@ -34,126 +34,8 @@ jobs:
       # Includes the commits reviewed in the initial synchronization.
       BASELINE: 7ef42f53bf62e4646919b599256b39a9ae3f23ad
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Check upstream and notify the fork owner
-        shell: bash
-        run: |
-          {
-            printf 'Started at %s (Beijing time).\n\n' "$(TZ=Asia/Shanghai date '+%F %T')"
-            printf 'Trigger: `%s`.\n\n' "${SCHEDULE:-$GITHUB_EVENT_NAME}"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          # Retry reads only. If issue creation is interrupted, the next run reads the checkpoint again.
-          retry() {
-            local attempt output
-            for attempt in 1 2 3; do
-              if output=$("$@"); then
-                printf '%s' "$output"
-                return 0
-              fi
-              if (( attempt < 3 )); then
-                echo "Read failed (attempt $attempt of 3); retrying." >&2
-                sleep "$((5 * attempt))"
-              fi
-            done
-            return 1
-          }
-
-          issues=$(retry gh api --method GET --paginate --slurp "repos/$GITHUB_REPOSITORY/issues" \
-            -f state=all -f sort=created -f direction=desc -F per_page=100)
-          last_notified=$(jq -r 'first(.[][] | select(.user.login == "github-actions[bot]" and
-            (.title | startswith("上游《时之笛》更新 · ")) and (has("pull_request") | not))) // null |
-            if . == null then "" else
-              (.body // "" | [match("(?m)^<!-- oot-upstream-tip: ([0-9a-f]{40}) -->\\r?$").captures[0].string]) |
-              if length == 1 then .[0] else error("The latest upstream issue has no unique checkpoint") end
-            end' <<< "$issues")
-          base=${last_notified:-$BASELINE}
-
-          git init -q "$RUNNER_TEMP/oot-upstream"
-          cd "$RUNNER_TEMP/oot-upstream"
-          git remote add upstream "https://github.com/$UPSTREAM.git"
-          retry git fetch --no-tags --filter=blob:none --depth=128 upstream refs/heads/main
-          tip=$(git rev-parse FETCH_HEAD)
-
-          # A shallow fetch may have the checkpoint without a complete first-parent chain.
-          read_commits() {
-            local range first
-            git merge-base --is-ancestor "$base" "$tip" 2>/dev/null || return 1
-            range=$(git rev-list --reverse --first-parent "$base..$tip") || return 1
-            first=${range%%$'\n'*}
-            if [[ -n "$first" ]]; then
-              git rev-parse --verify -q "$first^1" >/dev/null || return 1
-            fi
-            printf '%s' "$range"
-          }
-
-          if ! commits=$(read_commits); then
-            if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
-              retry git fetch --no-tags --filter=blob:none --unshallow upstream refs/heads/main
-              tip=$(git rev-parse FETCH_HEAD)
-            fi
-            if ! commits=$(read_commits); then
-              echo "::error::Cannot compare checkpoint $base with upstream tip $tip. Check whether upstream main was rewritten."
-              exit 1
-            fi
-          fi
-          printf 'Upstream range: <%s>.\n\n' "https://github.com/$UPSTREAM/compare/$base...$tip" >> "$GITHUB_STEP_SUMMARY"
-
-          watched=(
-            games/oot shared
-            games/totk/third_party/d2r_gfx
-            games/totk/scripts/collect_shaders.py
-            build_app.py update_runtime.py shader_update.py
-            tools/deps tools/builder tools/builder_jobs tools/prebuilt.py tools/launcher_source.py
-            tools/c1_bounds.py tools/macho_minos.py tools/nup_title.py tools/port_app/make_path.py
-            ':(glob)tests/test_oot_*'
-            # Ignore mobile- and headset-only sources in the watched directories.
-            ':(exclude)games/oot/ios'
-            ':(exclude)games/oot/prebuilt/ios-arm64'
-            ':(exclude)games/oot/zeldaVR'
-            ':(exclude,glob)games/oot/runtime/oot_vr*'
-            ':(exclude)games/oot/scripts/make_vr_rig.py'
-            ':(exclude,glob)games/oot/tests/oot_vr_*'
-            ':(exclude,glob)games/totk/third_party/d2r_gfx/gfx/nvn/oot_vr_*.inc'
-            ':(exclude,glob)tests/test_oot_vr_*'
-            ':(exclude,glob)tests/test_oot_bfres.*'
-            ':(exclude,glob)tests/test_oot_gamedata.*'
-            ':(exclude)games/totk/third_party/d2r_gfx/gfx/nvn/botw_finish.h'
-            ':(exclude)games/totk/third_party/d2r_gfx/gfx/nvn/totk_fxaa_quality.h'
-            ':(exclude)games/totk/third_party/d2r_gfx/gfx/nvn/totk_smaa.h'
-          )
-          # Each first-parent entry represents one upstream change or merged PR.
-          matches=()
-          while IFS= read -r commit; do
-            [[ -n "$commit" ]] || continue
-            changed=$(git diff --name-only --no-renames "$commit^1" "$commit" -- "${watched[@]}")
-            if [[ -n "$changed" ]]; then
-              matches+=("$commit")
-            fi
-          done <<< "$commits"
-          if (( ${#matches[@]} == 0 )); then
-            echo 'No new Ocarina of Time or shared build/runtime changes.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          body="$RUNNER_TEMP/oot-upstream-issue.md"
-          {
-            printf '@%s，上游有 %d 项可能影响《时之笛》的改动。\n\n' "$GITHUB_REPOSITORY_OWNER" "${#matches[@]}"
-            printf '比较范围 <%s>\n\n' "https://github.com/$UPSTREAM/compare/$base...$tip"
-            for sha in "${matches[@]:0:100}"; do
-              printf -- '- [`%s`](https://github.com/%s/commit/%s)\n' "${sha:0:12}" "$UPSTREAM" "$sha"
-            done
-            if (( ${#matches[@]} > 100 )); then
-              printf '\n其余提交见比较范围。\n'
-            fi
-            printf '\n<!-- oot-upstream-tip: %s -->\n' "$tip"
-          } > "$body"
-          cat "$body" >> "$GITHUB_STEP_SUMMARY"
-          if [[ "$DRY_RUN" == true ]]; then
-            printf '\nDry run: no issue created.\n' >> "$GITHUB_STEP_SUMMARY"
-          else
-            # Leave creation to a single request. A later trigger can recover by reading the issue marker.
-            issue_url=$(gh issue create --repo "$GITHUB_REPOSITORY" \
-              --title "上游《时之笛》更新 · ${tip:0:12}" \
-              --body-file "$body" --assignee "$GITHUB_REPOSITORY_OWNER")
-            printf '\nCreated issue: <%s>.\n' "$issue_url" | tee -a "$GITHUB_STEP_SUMMARY"
-          fi
+        run: python3 -B .github/scripts/watch_oot_upstream.py

@@ -1,0 +1,201 @@
+"""Exercise the monitor with disposable Git repositories and a fake issue API."""
+
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / '.github/scripts'))
+import watch_oot_upstream as monitor
+
+SLOT = 'shared/runtime/game_slot.c'
+TEST = 'tests/test_oot_texture_storage_reuse.py'
+SHADERS = 'games/oot/assets/shader_list.tsv'
+COLLECTOR = """\
+TITLES = {'oot': 'Ocarina of Time'}
+OWN_SCRIPT = {'oot': 'oot/scripts/shader_list.py'}
+def collect(game):
+    return OWN_SCRIPT[game]
+"""
+SLOT_SOURCE = """\
+#if TARGET_OS_IPHONE
+static int slot(void) { return 0; }
+#else
+static int slot_path_is_game(const char *name) { return !strcmp(name, "OcarinaOfTime"); }
+#endif
+"""
+
+
+def git(directory, *args):
+    return monitor.command('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                           *args, cwd=directory).strip()
+
+
+class WatchFixture(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        directory = Path(temp.name).resolve()
+        self.upstream = directory / 'upstream'
+        fork = directory / 'fork.git'
+        scan = directory / 'scan'
+        git(directory, 'init', '-q', '-b', 'main', str(self.upstream))
+        git(self.upstream, 'config', 'uploadpack.allowFilter', 'true')
+        git(directory, 'init', '-q', '--bare', str(fork))
+        scan.mkdir()
+        self.repo = monitor.Repository(scan, 'example/upstream', 'example/fork', fork_url=fork.as_uri())
+        self.repo.init()
+        self.repo.git('remote', 'set-url', 'upstream', self.upstream.as_uri())
+        self.repo.last_notification = Mock(return_value=None)
+        self.repo.publish = Mock(return_value='https://example.invalid/issues/1')
+        self.baseline = self.commit({
+            monitor.COLLECTOR: COLLECTOR, SLOT: SLOT_SOURCE, TEST: 'def test_oot(): ...\n',
+            SHADERS: 'V\told\n', 'games/oot/runtime/cloud_save.m': 'static int sync;\n',
+        })
+        self.sources = monitor.runtime_sources(ROOT)
+        self.assertIn(SLOT, self.sources)
+
+    def commit(self, files):
+        for name, text in files.items():
+            path = self.upstream / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        git(self.upstream, 'add', '-A')
+        git(self.upstream, 'commit', '-qm', 'Fixture change')
+        return git(self.upstream, 'rev-parse', 'HEAD')
+
+    def run_watch(self, dry_run=False):
+        summary = []
+        monitor.watch(self.repo, 'owner', self.baseline, self.sources, summary.append, dry_run)
+        return '\n'.join(summary)
+
+    def test_issue_11_and_10_evidence_and_dry_run(self):
+        registration = self.commit({
+            monitor.COLLECTOR: COLLECTOR.replace("'Ocarina of Time'}", "'Ocarina of Time', 'fefw': 'FEFW'}")
+                                       .replace("'oot/scripts/shader_list.py'}", "'oot/scripts/shader_list.py', 'fefw': 'own.py'}"),
+        })
+        test_only = self.commit({TEST: 'def test_oot_and_fefw(): ...\n', 'games/fefw/runtime/metal.m': 'int metal;\n'})
+        shared = self.commit({
+            SLOT: SLOT_SOURCE.replace('!strcmp(name, "OcarinaOfTime")',
+                                      '!strcmp(name, "OcarinaOfTime") || !strcmp(name, "FortunesWeave")'),
+            'tools/builder/games.py': "GAMES = ['oot', 'fefw']\n",
+        })
+        shader = self.commit({SHADERS: 'V\told\nV\tnew\n'})
+        save = self.commit({'games/oot/runtime/cloud_save.m': 'static int sync_root;\n'})
+
+        summary = self.run_watch(dry_run=True)
+        for sha in (registration, test_only, shared, shader, save):
+            self.assertIn(sha, summary)
+        self.assertIn('《时之笛》登记和收集逻辑一致', summary)
+        self.assertIn(TEST, summary)
+        self.assertIn('tools/builder/games.py', summary)
+        self.repo.publish.assert_not_called()
+        self.assertEqual(self.repo.read_cursor(), (None, None))
+
+        self.run_watch()
+        self.repo.publish.assert_called_once()
+        tip, owner, body = self.repo.publish.call_args.args
+        self.assertEqual((tip, owner), (save, 'owner'))
+        for sha in (shared, shader, save):
+            self.assertIn(f'/commit/{sha}', body)
+        for sha in (registration, test_only):
+            self.assertNotIn(f'/commit/{sha}', body)
+        self.assertIn(f'<!-- oot-upstream-tip: {save} -->', body)
+        self.assertEqual(self.repo.read_cursor()[1], save)
+        self.assertIn('共扫描 0 个首父提交', self.run_watch())
+        self.repo.publish.assert_called_once()
+
+    def test_summary_and_irrelevant_windows_advance(self):
+        mobile = self.commit({SLOT: SLOT_SOURCE.replace('return 0', 'return 1')})
+        uncertain = self.commit({'tools/deps/options.py': 'CONFIG = 1\n'})
+        summary = self.run_watch()
+        self.assertIn(mobile, summary)
+        self.assertIn(uncertain, summary)
+        self.assertIn('未确认变化位于桌面编译分支', summary)
+        self.assertEqual(self.repo.read_cursor()[1], uncertain)
+
+        unrelated = self.commit({'games/fefw/README.md': '# FEFW\n', 'games/oot/ios/main.m': 'int main;\n'})
+        summary = self.run_watch()
+        self.assertIn(f'/compare/{uncertain}...{unrelated}', summary)
+        self.assertNotIn(f'/commit/{unrelated}', summary)
+        self.assertNotIn(f'/commit/{mobile}', summary)
+        self.assertEqual(self.repo.read_cursor()[1], unrelated)
+        self.assertIn('共扫描 0 个首父提交', self.run_watch())
+        self.repo.publish.assert_not_called()
+
+    def test_recover_notification_after_create_or_cursor_failure(self):
+        change = self.commit({SHADERS: 'V\tnew\n'})
+        error = subprocess.CalledProcessError(1, 'fixture write')
+        self.repo.publish.side_effect = error
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_watch()
+        self.assertEqual(self.repo.read_cursor(), (None, None))
+
+        self.repo.publish.side_effect = None
+        with patch.object(self.repo, 'advance', side_effect=error):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.run_watch()
+        self.assertEqual(self.repo.read_cursor(), (None, None))
+        self.repo.last_notification.return_value = change
+        self.repo.publish.reset_mock()
+
+        next_tip = self.commit({'other/README.md': 'No changes to Ocarina\n'})
+        summary = self.run_watch()
+        self.assertIn(f'/compare/{change}...{next_tip}', summary)
+        self.assertEqual(self.repo.read_cursor()[1], next_tip)
+        self.repo.publish.assert_not_called()
+
+    def test_checkpoint_ref_rejects_a_concurrent_update(self):
+        first = self.commit({'README.md': 'new tip\n'})
+        self.repo.advance(None, first)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.repo.advance(None, self.baseline)
+        self.assertEqual(self.repo.read_cursor()[1], first)
+
+    def test_shallow_fetch_recovers_a_missed_window_in_order(self):
+        first = self.commit({SHADERS: 'V\tcatch-up\n'})
+        for _ in range(128):
+            git(self.upstream, 'commit', '--allow-empty', '-qm', 'Missed scheduled run')
+        tip = git(self.upstream, 'rev-parse', 'HEAD')
+        base, sequence, captured = self.repo.scan_range({self.baseline})
+        self.assertEqual((base, captured, len(sequence)), (self.baseline, tip, 129))
+        self.assertEqual((sequence[0], sequence[-1]), (first, tip))
+
+    def test_merge_side_parent_does_not_act_as_checkpoint(self):
+        git(self.upstream, 'switch', '-qc', 'game-port')
+        side = self.commit({'games/fefw/build.py': 'def build(): ...\n'})
+        git(self.upstream, 'switch', '-q', 'main')
+        git(self.upstream, 'merge', '-q', '--no-ff', '-m', 'Merge port', 'game-port')
+        merge = git(self.upstream, 'rev-parse', 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'No checkpoint on the first-parent history'):
+            self.repo.scan_range({side})
+        self.assertEqual(self.repo.scan_range({side, self.baseline}), (self.baseline, [merge], merge))
+
+
+class CheckpointAndScope(unittest.TestCase):
+    def test_issue_marker_ignores_pull_requests_and_unrelated_actors(self):
+        sha = 'a' * 40
+        issue = dict(title=monitor.ISSUE_TITLE + sha[:12], user={'login': 'github-actions[bot]'},
+                     body=f'<!-- oot-upstream-tip: {sha} -->\r\n')
+        pages = [[dict(issue, pull_request={}), dict(issue, user={'login': 'someone'})], [issue]]
+        self.assertEqual(monitor.notified_tip(pages), sha)
+        with self.assertRaisesRegex(ValueError, 'no unique checkpoint'):
+            monitor.notified_tip([[dict(issue, body='')], [issue]])
+
+    def test_shared_translation_unit_requires_proven_desktop_code(self):
+        source = '#if defined(GAME_OOT)\nint desktop = 1;\n#elif FEATURE_TOGGLE\nint other;\n#endif\n'
+        self.assertEqual(monitor.mac_source(source), ['int desktop = 1;'])
+        self.assertEqual(monitor.mac_source(source.replace('int other;', 'int another;')),
+                         monitor.mac_source(source))
+        self.assertEqual(monitor.mac_source(source.replace('desktop = 1;', 'desktop = 2;')),
+                         ['int desktop = 2;'])
+        self.assertEqual(monitor.mac_source('const char *url = "https://example.invalid"; // comment'),
+                         ['const char *url = "https://example.invalid";'])
+
+    def test_newest_cursor_wins_regardless_of_which_store_it_came_from(self):
+        tip, newer, older = 'a' * 40, 'b' * 40, 'c' * 40
+        self.assertEqual(monitor.first_parent_range([tip, newer, older], {older, newer}), (newer, [tip]))
+        self.assertIsNone(monitor.first_parent_range([tip, newer], {older}))
