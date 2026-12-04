@@ -7,7 +7,8 @@
      device saved since this one last synced;
    - after the game commits a save (fs_host.c commit), the folder is copied to the sync folder a few seconds later.
    When the two differ at start, the one saved last wins (sync.plist's time against the newest local file, which keeps its
-   time when copied); the other is kept in <profile>/cloud-backups (the last 10). Nothing is merged inside a save.
+   time when copied); after switching folders, the new folder's save takes precedence. The other copy is kept in
+   <profile>/cloud-backups (the last 10). Nothing is merged inside a save.
    A game that is still running when the other device uploads does not overwrite that save (the game writes its save
    folder now and then even when nobody plays): it stops uploading and its next start takes the other device's save
    (cloud-sync.plist "superseded"). Generations decide: a device whose view of the folder is out of date (a synced folder
@@ -27,6 +28,7 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <TargetConditionals.h>
 #include <dispatch/dispatch.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,11 +40,12 @@
 #endif
 
 
-static NSString *g_local, *g_state, *g_backups, *g_cloud, *g_user;   // save folder, <profile>/cloud-sync.plist, backups, <cloud>/Saves
+static NSString *g_local, *g_state, *g_backups, *g_cloud, *g_user;
+static NSString *g_folder;   // canonical path of the game-specific sync folder
 static dispatch_queue_t g_queue;
 static void watch_lifecycle(void);   // upload at quit / background (below)
 static int g_push_pending, g_superseded, g_identity_conflict;   // an upload is waiting; another device uploaded since this one synced
-static long long g_start_gen;   // the generation the start compared this device's save with (0: the folder had none)
+static long long g_start_gen;   // remote generation eligible for replacement before the first sync
 
 #define LOG(...) fprintf(stderr, "[cloud-save] " __VA_ARGS__)
 
@@ -136,11 +139,38 @@ static NSDictionary *read_cloud_meta(NSString *path) {
     }
     return meta;
 }
+
+/* Resolve aliases even before the game-specific directory has been created. */
+static NSString *folder_identity(NSString *root) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *path = root.stringByStandardizingPath, *tail = @"";
+    if (!path.isAbsolutePath) path = [fm.currentDirectoryPath stringByAppendingPathComponent:path].stringByStandardizingPath;
+    while (path.length > 1 && ![fm fileExistsAtPath:path]) {
+        tail = [path.lastPathComponent stringByAppendingPathComponent:tail];
+        path = path.stringByDeletingLastPathComponent;
+    }
+    char resolved[PATH_MAX];
+    if (realpath(path.fileSystemRepresentation, resolved)) path = @(resolved);
+    return tail.length ? [path stringByAppendingPathComponent:tail] : path;
+}
+
+static BOOL state_is_for_another_folder(NSDictionary *state) {
+    id folder = state[@"folder"];
+    return [folder isKindOfClass:NSString.class] && ![g_folder isEqualToString:folder];
+}
+
+static NSDictionary *read_state(void) {
+    NSDictionary *state = read_plist(g_state);
+    return state_is_for_another_folder(state) ? nil : state;
+}
+
 static void write_state(NSNumber *gen, NSString *hash) {
-    [@{@"gen": gen ?: @0, @"hash": hash ?: @""} writeToFile:g_state atomically:YES];
+    [@{@"gen": gen ?: @0, @"hash": hash ?: @"", @"folder": g_folder} writeToFile:g_state atomically:YES];
 }
 static void write_superseded(NSDictionary *state, NSNumber *cloudGen) {
-    NSMutableDictionary *d = [state ?: @{} mutableCopy]; d[@"superseded"] = cloudGen;
+    NSMutableDictionary *d = [state ?: @{} mutableCopy];
+    d[@"superseded"] = cloudGen;
+    d[@"folder"] = g_folder;
     [d writeToFile:g_state atomically:YES];
 }
 
@@ -175,7 +205,7 @@ static BOOL backup(NSString *src, NSString *what) {
 /* Write the local save to the sync folder as the next generation. */
 static void push(void) {
     NSString *cur = [g_cloud stringByAppendingPathComponent:@"current"], *hash = save_hash(g_local);
-    NSDictionary *state = read_plist(g_state);
+    NSDictionary *state = read_state();
     __block NSDictionary *meta = read_cloud_meta([cur stringByAppendingPathComponent:@"sync.plist"]);
     if (!hash || !save_files(g_local).count) return;
     if (g_superseded || g_identity_conflict) return;
@@ -254,6 +284,19 @@ void runtime_cloud_save_start(const char *save_dir, const char *profile_dir) {
             LOG("off: cannot create per-user sync state (%s)\n", directoryError.localizedDescription.UTF8String); return;
         }
         g_state = [states stringByAppendingPathComponent:[g_user stringByAppendingString:@".plist"]];
+        g_folder = folder_identity(root);
+        NSDictionary *state = read_plist(g_state);
+        BOOL changedFolder = state_is_for_another_folder(state);
+        if (changedFolder) {
+            LOG("sync folder changed from %s to %s\n", [state[@"folder"] UTF8String], g_folder.UTF8String);
+            state = nil;
+        } else if (state && !state[@"folder"]) {
+            /* Older per-user state belongs to the folder selected at this start. */
+            NSMutableDictionary *named = [state mutableCopy];
+            named[@"folder"] = g_folder;
+            [named writeToFile:g_state atomically:YES];
+        }
+
         g_backups = [[@(profile_dir) stringByAppendingPathComponent:@"cloud-backups"] stringByAppendingPathComponent:g_user];
         if ([NSFileManager.defaultManager fileExistsAtPath:[root stringByAppendingPathComponent:@"Saves/current"]])
             LOG("legacy save has no user identity; kept outside this user's sync directory\n");
@@ -261,12 +304,12 @@ void runtime_cloud_save_start(const char *save_dir, const char *profile_dir) {
         watch_lifecycle();
         runtime_boot_status("Save sync", "Syncing saves");
         NSString *cur = [g_cloud stringByAppendingPathComponent:@"current"];
-        NSDictionary *state = read_plist(g_state);
         ensure_downloaded(g_cloud, 30);
         __block NSDictionary *meta = nil;
         read_coordinated(cur, ^(NSString *p) { meta = read_cloud_meta([p stringByAppendingPathComponent:@"sync.plist"]); });
         if (g_identity_conflict) return;
-        g_start_gen = [meta[@"gen"] longLongValue];
+        // A different folder's copy must be downloaded before it can be replaced.
+        g_start_gen = changedFolder ? 0 : [meta[@"gen"] longLongValue];
         NSString *local = save_hash(g_local);
         BOOL localSaves = save_files(g_local).count > 0;
         if (!meta) {
@@ -292,7 +335,7 @@ void runtime_cloud_save_start(const char *save_dir, const char *profile_dir) {
            last session saw that upload and stopped: then it wins whatever this one wrote after it). */
         BOOL superseded = state[@"superseded"] && cloudGen >= [state[@"superseded"] longLongValue];
         double cloudTime = [meta[@"time"] doubleValue], localTime = localSaves ? newest_mtime(g_local) : 0;
-        if (localChanged && !superseded && localTime > cloudTime) { LOG("both saved; this device's save is newer\n"); push(); return; }
+        if (!changedFolder && localChanged && !superseded && localTime > cloudTime) { LOG("both saved; this device's save is newer\n"); push(); return; }
         if (!ensure_downloaded(cur, 60)) { LOG("the folder's save did not download in time; this device's save is used\n"); return; }
         /* Checked and copied in one coordinated read, so an upload arriving meanwhile cannot slip between the two. */
         read_coordinated(cur, ^(NSString *p) {
@@ -308,7 +351,7 @@ void runtime_cloud_save_start(const char *save_dir, const char *profile_dir) {
    device's last upload with none waiting (push leaves it when nothing changed). */
 static void flush(int any) {
     if (!g_queue) return;
-    if (!__atomic_load_n(&g_push_pending, __ATOMIC_SEQ_CST) && !(any && read_plist(g_state))) return;
+    if (!__atomic_load_n(&g_push_pending, __ATOMIC_SEQ_CST) && !(any && read_state())) return;
     dispatch_sync(g_queue, ^{
         if (!__atomic_exchange_n(&g_push_pending, 0, __ATOMIC_SEQ_CST) && !any) return;
         for (int i = 0; i < 50 && runtime_fs_save_busy(); i++) usleep(100000);   // a save being written: up to 5 s
