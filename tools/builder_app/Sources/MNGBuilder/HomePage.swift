@@ -123,8 +123,7 @@ struct HomePage: View {
                 if let app = shown, model.updating == app.app {
                     GroupBox { ActionSection(updateOnly: true).frame(maxWidth: .infinity, alignment: .leading).padding(6) }
                 }
-                // an update running for another game, or one another program started: its progress shows here too, until
-                // it ends well or is cancelled (the game opened, or the player chose so); a failure stays, with its log
+                // Keep another game's update visible while it runs or when it fails.
                 if let running = model.updating, running != shown?.app, model.phase != .done, model.phase != .cancelled {
                     GroupBox {
                         VStack(alignment: .leading, spacing: 10) { Text(jobGame).font(.title3.weight(.semibold)); ActionSection(updateOnly: true) }

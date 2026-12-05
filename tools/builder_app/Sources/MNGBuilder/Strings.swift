@@ -68,7 +68,7 @@ enum T {
     static let blocked = s("Not ready", "还不能打包")
     static let ready = s("Ready to build", "可以打包")
     static let building = s("Building", "正在打包")
-    static let doneOK = s("Done. The game was opened.", "打包完成，已打开游戏。")   // play() does not wait: no "…ing" left on the page
+    static let doneOK = s("Build complete.", "打包完成。")
     static let failed = s("The build stopped", "打包停下了")
     static let cancelled = s("Cancelled. Build again to go on where it stopped.", "已停止。再按一次打包会从停下的地方接着做。")
     static let cancelling = s("Stopping…", "正在停止…")
@@ -131,7 +131,7 @@ enum T {
         default: return s("Full build", "完整打包")
         }
     }
-    static let updatedOK = s("Updated. The game was opened.", "更新完成，已打开游戏。")
+    static let updatedOK = s("Update complete.", "更新完成。")
     static let shadersDone = s("Shaders and pipelines updated.", "着色器和管线更新完成。")
     static let quickStart = s("Quick start", "快速启动")   // the card's button and the Build page's switch: one function
     static let quickStartHelp = s("Packs in minutes with the title menu's shaders and every compute, tile-read and mesh pipeline. The rest are translated when the game first uses them, so the first trip into the world is slow; Fill in shaders on the game's card makes it a full app later. A quick app always starts with every diagnostic on (game log, long frames, per-frame record, pipelines), in a run folder under Logs/MacNativeGames/diagnostics.",

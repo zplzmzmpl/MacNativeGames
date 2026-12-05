@@ -105,7 +105,13 @@ codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 ```
 
-签名验证通过后，退出 Launcher，备份旧版，再把临时目录里的 App 放进 `/Applications`。确认新版能打开、版本号正确后，清理临时目录和旧版备份。本机版使用 ad hoc 签名，公开发行版走 Developer ID 签名和 Apple 公证流程。 [Launcher 发行说明](docs/builder-app.md)
+签名验证通过后，退出 Launcher，备份旧版，再把临时目录里的 App 放进 `/Applications`。用 macOS 的临时目录启动新版，以便清理构建目录后 Launcher 仍能运行 Metal 编译。
+
+```sh
+TMPDIR="$(getconf DARWIN_USER_TEMP_DIR)" open -n "/Applications/MNG Launcher.app"
+```
+
+确认新版能打开、版本号正确后，清理临时目录和旧版备份。本机版使用 ad hoc 签名，公开发行版走 Developer ID 签名和 Apple 公证流程。 [Launcher 发行说明](docs/builder-app.md)
 
 ## 存储与更新
 
