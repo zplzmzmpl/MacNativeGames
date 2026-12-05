@@ -32,6 +32,14 @@ class StorageReuse(unittest.TestCase):
         self.assertLess(adopt, first, 'the pending rendering is looked for before the upload from the pool bytes')
         self.assertIn('pk->owned = 1', source[adopt:first])
 
+    def test_whole_tables_skip_stale_textures_after_checking_live_storage(self):
+        source = (GFX / 'nvn_mtl.m').read_text(errors='replace')
+        self.assertIn('static _Atomic int g_dead_dummy = 1 << DEAD_SRC_POOL_WHOLE;', source)
+        follow = source.index('registration followed its storage from finalised serial')
+        skip = source.index('if (dead && !rp->view && (atomic_load_explicit(&g_dead_dummy')
+        self.assertLess(follow, skip)
+        self.assertIn('if (!strcmp(name, "dead_dummy")) { atomic_store(&g_dead_dummy, v);', source)
+
 
 if __name__ == '__main__':
     unittest.main()

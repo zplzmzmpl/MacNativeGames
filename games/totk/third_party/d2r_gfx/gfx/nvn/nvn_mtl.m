@@ -3679,7 +3679,41 @@ static _Atomic uint64_t g_ser_chg[SER_CHG_N];
 #define SER_LAST_N 4096
 static _Atomic uint64_t g_ser_last[SER_LAST_N], g_ser_last_all;
 static inline unsigned ser_last_slot(uint64_t serial) { return (unsigned)((serial * UINT64_C(0x9E3779B97F4A7C15)) >> 52) & (SER_LAST_N - 1); }
-static void ser_bump_locked(uint64_t serial) {
+/* When enabled, sample the serial churn that forces descriptor pools to revalidate whole tables. g_smu is held. */
+static void ser_bump_site_note(void *caller) {
+    static struct { void *caller; uint64_t bumps; } sites[128];
+    static uint64_t last_frame;
+    unsigned i = 0;
+    while (i < sizeof sites / sizeof *sites && sites[i].bumps && sites[i].caller != caller) i++;
+    if (i < sizeof sites / sizeof *sites) {
+        sites[i].caller = caller;
+        sites[i].bumps++;
+    }
+    uint64_t frame = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+    if (frame - last_frame < 600) return;
+    last_frame = frame;
+    for (unsigned rank = 0; rank < 12; rank++) {
+        unsigned best = 0;
+        for (unsigned j = 1; j < sizeof sites / sizeof *sites; j++) {
+            if (sites[j].bumps > sites[best].bumps) best = j;
+        }
+        if (!sites[best].bumps) break;
+        Dl_info info = {0};
+        dladdr(sites[best].caller, &info);
+        MLOG("[ser-bump] F%llu %llu steps from %s+%#lx", (unsigned long long)frame,
+             (unsigned long long)sites[best].bumps, info.dli_sname ? info.dli_sname : "image",
+             (unsigned long)((uintptr_t)sites[best].caller - (uintptr_t)(info.dli_saddr ? info.dli_saddr : info.dli_fbase)));
+        sites[best].bumps = 0;
+    }
+    memset(sites, 0, sizeof sites);
+}
+static __attribute__((noinline)) void ser_bump_locked(uint64_t serial) {
+    static int trace = -1;
+    if (trace < 0) {
+        const char *env = getenv("OOT_SER_BUMP_SITES");
+        trace = env && *env == '1';
+    }
+    if (trace) ser_bump_site_note(__builtin_return_address(0));
     dp_add(serial ? DP_SERIAL : DP_ALL, 1);
     uint64_t g = atomic_load_explicit(&g_ser_gen, memory_order_relaxed) + 1;
     atomic_store_explicit(&g_ser_chg[g % SER_CHG_N], serial, memory_order_relaxed);
@@ -3836,7 +3870,13 @@ static uint64_t *g_dead_put; static int g_dead_put_n, g_dead_put_cap; static uin
 enum { DEAD_SRC_BIND, DEAD_SRC_POOL_PROVED, DEAD_SRC_POOL_WHOLE, DEAD_SRC_DIRECT, DEAD_SRC_N };
 static _Thread_local uint8_t g_dead_src, g_dead_by_id;   // on this thread: the requester by texture ID, and whether tex_by_id_p is asking
 static uint64_t g_dead_made[DEAD_SRC_N], g_dead_bytes[DEAD_SRC_N], g_dead_skipped[DEAD_SRC_N], g_dead_unique; static totk_serial_set g_dead_seen;
-static _Atomic uint64_t g_dead_ns; static _Atomic int g_dead_dummy;
+static _Atomic uint64_t g_dead_ns;
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+/* Recreating stale render targets during a whole-table scan churns serials and can force another whole scan. */
+static _Atomic int g_dead_dummy = 1 << DEAD_SRC_POOL_WHOLE;
+#else
+static _Atomic int g_dead_dummy;
+#endif
 static int dead_stat_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("OOT_DEAD_TEX"); on = e && *e && strcmp(e, "0"); } return on; }
 static int serial_is_dead(uint64_t k) { pthread_mutex_lock(&g_smu); int d = totk_serial_has(&g_dead_serial, k); pthread_mutex_unlock(&g_smu); return d; }
 /* 2026-10-20: a finalised serial is forgotten (dropped from g_dead_serial and g_gpu_owned) once nothing can bring it back:
@@ -9148,7 +9188,7 @@ static void *tex_by_id_p(int tid) {   // 调用方持 g_rmu | Caller holds g_rmu
         }
     }
     rp->dead_pending = (uint8_t)dead;
-    if (dead && !rp->view && (atomic_load_explicit(&g_dead_dummy, memory_order_relaxed) >> g_dead_src & 1)) { g_dead_skipped[g_dead_src]++; return NULL; }   // diagnostic (flag dead_dummy)
+    if (dead && !rp->view && (atomic_load_explicit(&g_dead_dummy, memory_order_relaxed) >> g_dead_src & 1)) { g_dead_skipped[g_dead_src]++; return NULL; }
     /* TOTK: the stored view is compared by pointer (cur, view_parent: no retain, no parentTexture message); a strong local
        was a retain + release each time a guest write or serial step sent a bound texture through here. */
     if (rp->view) {   // 序号表或客体内存有过变动：核基贴图是否被重传换新，换了则视图作废 | The serial table or guest memory has changed: check whether the base texture was re-uploaded and replaced; if so the view is invalidated
@@ -14064,7 +14104,7 @@ static void pool_demand_prepare(NvShader *sh) {
     if(atomic_exchange(&g_pool_wait_dump,0))MLOG("[pool-wait-stats] precise=%d prior=%llu current=%llu wait-ms=%.3f capture-new=%llu",pool_wait_precise_on(),(unsigned long long)g_pool_wait_prior,(unsigned long long)g_pool_wait_current,(double)g_pool_wait_ns/1e6,(unsigned long long)g_pool_input_misses);
     for(uint64_t bits=sh->pool_demand_set;bits;bits&=bits-1){int a=__builtin_ctzll(bits);sh->pool_demand[a]=nil;sh->pool_demand_bytes[a]=NULL;}
     sh->pool_demand_set=0;sh->pool_capture_mask=0;memset(sh->pool_hint,0,sizeof sh->pool_hint);
-    int gate=!pool_demand_on()?1:!usnap_on()?2:totk_vpool_aliases_used()?3:pool_draw_writes(sh)?4:0;
+    int gate=!pool_demand_on()?1:!usnap_on()?2:pool_draw_writes(sh)?4:0;
     if(gate){static unsigned reports[5];g_pool_demand_excluded++;if(reports[gate]++<2)MLOG("[descriptor-demand-excluded] shader=%s stage=%d reason=%d",sh->key,sh->stage,gate);return;}
     int n=S.tex_pool_n-S.tex_base;if(n<=0||n>1048576)return;
     size_t words=((size_t)n+63)/64;
@@ -14075,13 +14115,13 @@ static void pool_demand_prepare(NvShader *sh) {
             int i=__builtin_ctzll(bits);const nvn_rbind *sb=&sh->rf.b[i];
             if(sb->kind!=NVN_RB_SBUFP||sb->rw||sb->reg>=16){reason=1;valid=0;break;}
             const p_bind_buf *u=&S.ssbo[sh->stage][sb->reg];
-            reason=!u->addr||!u->size?2:u->size>(16u<<20)?3:u->size%4?4:!mtl_addr_known(u->addr,u->size)?5:0;
+            reason=!u->addr||!u->size?2:u->size>(16u<<20)?3:u->size%4?4:!mtl_addr_known(u->addr,u->size)?5:totk_vpool_range_aliased(u->addr,u->size)?6:0;
             if(reason){failed_addr=u->addr;failed_size=u->size;valid=0;break;}
             if(pool_input_find(u))continue; // unchanged, already synchronized immutable input
             uint64_t writer=pool_range_write_fence(u);if(writer){pool_wait_trace(sh,u,"storage");wait=MAX(wait,writer);}
         }
         if(!valid){
-            static unsigned reports[6];if(reason<6&&reports[reason]++<4)MLOG("[descriptor-demand-fallback] shader=%s stage=%d pool=%d sources=%llx reason=%d addr=%llx size=%llu",sh->key,sh->stage,b->aid,sources,reason,failed_addr,failed_size);
+            static unsigned reports[7];if(reason<7&&reports[reason]++<4)MLOG("[descriptor-demand-fallback] shader=%s stage=%d pool=%d sources=%llx reason=%d addr=%llx size=%llu",sh->key,sh->stage,b->aid,sources,reason,failed_addr,failed_size);
             g_pool_demand_fallback++;continue;
         }
         if(wait){

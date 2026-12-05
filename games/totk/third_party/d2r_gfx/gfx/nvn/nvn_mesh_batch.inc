@@ -90,7 +90,7 @@ static void mesh_batch_shader_writes(NvShader *sh,int st,uint64_t *why) {
 }
 static void mesh_batch_context(void) {
     uint64_t pool=atomic_load_explicit(&g_pool_gen,memory_order_acquire);
-    if(!mesh_batch_on()||g_mb_arena!=g_arena_epoch||g_mb_pool!=pool||totk_vpool_aliases_used()){
+    if(!mesh_batch_on()||g_mb_arena!=g_arena_epoch||g_mb_pool!=pool){
         g_mb_n=0;g_mb_arena=g_arena_epoch;g_mb_pool=pool;g_mb_resets++;
     }
     if(atomic_exchange(&g_mesh_batch_dump,0))MLOG("[mesh-batch] F%llu enabled=%d native=%d runs=%llu jobs=%llu hits=%llu splits=%llu invalid=%llu (update %llu op %llu gpu-write %llu written %llu dirty %llu) fallback=%llu active=%u verified=%llu; pre-applied: cpu-jobs=%llu promoted=%llu kept=%llu partial=%llu second=%llu window-full=%llu",
@@ -113,7 +113,7 @@ static mesh_batch_entry *mesh_batch_find(uint64_t source) {
     return NULL;
 }
 static int mesh_batch_eligible(uint64_t source) {
-    return source&&source<=UINT64_MAX-8&&!totk_vpool_aliases_used()&&nvn_dirty_tracked((void *)(uintptr_t)source,8)&&mtl_addr_known(source,8);
+    return source&&source<=UINT64_MAX-8&&!totk_vpool_range_aliased(source,8)&&nvn_dirty_tracked((void *)(uintptr_t)source,8)&&mtl_addr_known(source,8);
 }
 /* A draw: its render targets and the writes of its stages (the real task / mesh owners too: draw_inner is handed a
    raster-only program for mesh draws, g_mtk holds them, stages 3 and 4). */
@@ -160,7 +160,7 @@ typedef struct {const void *a;uint32_t cnt,first;uint8_t cpu,next;} mb_fill;   /
 static int mesh_batch_collect(uint64_t source,uint64_t *sources,mb_fill *fill,unsigned *n,const mb_upd *upd,unsigned nu) {
     if(*n==MESH_BATCH_CAP||!mesh_batch_eligible(source)){
         PD("Z %llu mb-collect reject src=%#llx cap=%d tracked=%d known=%d aliases=%d",g_stat_pass,(unsigned long long)source,*n==MESH_BATCH_CAP,
-           source?nvn_dirty_tracked((void *)(uintptr_t)source,8):-1,source?mtl_addr_known(source,8):-1,totk_vpool_aliases_used());
+           source?nvn_dirty_tracked((void *)(uintptr_t)source,8):-1,source?mtl_addr_known(source,8):-1,totk_vpool_range_aliased(source,8));
         return 1;}
     for(unsigned i=0;i<*n;i++)if(sources[i]==source)return 1;
     const mb_upd *u=NULL;int partial=0;   // the last update seen that writes this source
