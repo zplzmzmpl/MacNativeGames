@@ -61,7 +61,7 @@ final class Model: ObservableObject {
     private var job: Job?
     // A build or update started elsewhere (tools/mng.py in a terminal, an AI): followed through tools/builder_jobs/shared.py
     @Published var externalSource: String?
-    @Published var startedHere = true   // false for a job another program started: its end starts no game
+    @Published var startedHere = true
     private var externalPid: pid_t = 0
     private var eventsPath: String?
     private var offset: UInt64 = 0
@@ -296,12 +296,11 @@ final class Model: ObservableObject {
 
     func build() {
         guard let plan, canBuild else { return }
-        // an installed app of this game is built into where it is, with the work folder it records
-        let installedApp = plan.game.flatMap { g in installed.first(where: { $0.game == g })?.app }
+        let installedApp = installedAppForPlan
         updating = nil
         let quick = quickStart && Model.quickGames.contains(plan.game ?? "")
         start(BuildRequest(plan: plan, output_dir: outputDir, work_root: workRoot, platform: "macos", app: installedApp,
-                           quick: quick ? true : nil))
+                           quick: quick ? true : nil), playOnSuccess: quick || existingApp == nil)
     }
     /// Gate both the Build page's quick build switch and the installed game's quick start button.
     static var quickGames: Set<String> { Paths.isRelease ? [] : ["oot"] }
@@ -309,7 +308,7 @@ final class Model: ObservableObject {
     func quickStart(_ app: InstalledReport.App) {
         guard !jobRunning, Model.quickGames.contains(app.game ?? "") else { return }
         updating = app.app
-        start(BuildRequest(update: app.app, quick: true))
+        start(BuildRequest(update: app.app, quick: true), playOnSuccess: true)
     }
 
     /// An installed app, without files: the fastest update that fits (express, else fast; the job refuses a full one).
@@ -329,7 +328,7 @@ final class Model: ObservableObject {
         start(BuildRequest(update: path, work: work))
     }
 
-    private func start(_ request: BuildRequest) {
+    private func start(_ request: BuildRequest, playOnSuccess: Bool = false) {
         startedHere = true
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("mng-build-request.json")
         do {
@@ -344,7 +343,7 @@ final class Model: ObservableObject {
         phase = .building; stage = ""; stageText = ""; step = ""; fraction = 0; left = nil; elapsed = 0; lines = []; failure = nil
         stageNumber = nil; stepIndex = 0; stepsLast = nil; stepCount = nil; stepLeft = nil
         do {
-            job = try Job(["build", file.path], onLine: { [weak self] in self?.handle($0) },
+            job = try Job(["build", file.path], onLine: { [weak self] in self?.handle($0, playOnSuccess: playOnSuccess) },
                           ended: { [weak self] code in self?.ended(code) })
         } catch {
             lines = [error.localizedDescription]; phase = .failed
@@ -402,7 +401,7 @@ final class Model: ObservableObject {
         Task { await loadInstalled() }
     }
 
-    private func handle(_ line: String) {
+    private func handle(_ line: String, playOnSuccess: Bool = false) {
         guard let data = line.data(using: .utf8), let e = try? JSONDecoder().decode(BuildEvent.self, from: data) else {
             append(line); return
         }
@@ -422,7 +421,7 @@ final class Model: ObservableObject {
             note = e.note ?? ""
             if e.ok == true {
                 phase = .done; fraction = 1; appPath = e.app ?? appPath
-                if startedHere { play() }   // a job started elsewhere ends without starting the game
+                if playOnSuccess { play() }
                 if startedHere && page == "build" {   // back to the games, this one in the middle; its files are done with
                     homeGame = jobGameId ?? plan?.game
                     buildFor = nil; clear(); buildStep = 1
