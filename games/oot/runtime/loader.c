@@ -21,6 +21,7 @@
 #include "game_data.h"
 #include "game_patches.h"
 #include "game_version.h"
+#include "mod_edits_guard.h"
 #include <errno.h>
 pthread_key_t runtime_keys[8];
 static uint64_t timer_calls, svc_calls;
@@ -292,6 +293,28 @@ static void relocate(Module *m) {
   memcpy(m->base+r->where,&v,8);
  }
 }
+#if !TARGET_OS_IPHONE
+/* Mods can call SDK filesystem functions directly, bypassing the import bindings in relocate. */
+static void redirect_fs_bodies(void) {
+ unsigned done = 0;
+ for (unsigned i = 0; i < NM; i++) {
+  Module *m = &modules[i];
+  if (strcmp(m->name, "sdk") || m->text_end < 16) continue;
+  for (unsigned k = 0; k < m->nsym; k++) {
+   const Symbol *s = &m->symbols[k];
+   if (!s->defined || strncmp(s->name, "_ZN2nn2fs", 9) || s->size < 16 || s->value > m->text_end - 16 || (s->value & 3)) continue;
+   void *p = runtime_fs_override(s->name);
+   if (!p) continue;
+   uint64_t target = (uintptr_t)runtime_hle_wrap_named(p, s->name);
+   uint32_t code[4] = {0x58000050u, 0xd61f0200u, 0, 0}; /* ldr x16, #8; br x16 */
+   memcpy(code + 2, &target, sizeof target);
+   memcpy(m->base + s->value, code, sizeof code);
+   done++;
+  }
+ }
+ fprintf(stderr, "[mod] redirected %u SDK filesystem functions\n", done);
+}
+#endif
 static void verify_identity(int negative) {
  unsigned checked=0;void *original=required("nnMain");
  for(unsigned i=0;i<NM;i++)for(unsigned j=0;j<modules[i].nreloc;j++) {
@@ -639,6 +662,9 @@ int main(int argc,char **argv) {
  load_tables();
  for(unsigned i=0;i<NM;i++)map_module(&modules[i],argv[1]);
  for(unsigned i=0;i<NM;i++)relocate(&modules[i]);
+#if !TARGET_OS_IPHONE
+ if (!getenv("TOTK_EXPORT_IOS") && access(MOD_EDITS_PATH, F_OK) == 0) redirect_fs_bodies();
+#endif
  for(unsigned i=0;i<NM;i++)if(!strcmp(modules[i].name,"main"))runtime_game_patches(&modules[i]);
 #if !TARGET_OS_IPHONE
  if(!strcmp(argv[2],"export-ios")){const char *out=getenv("TOTK_EXPORT_IOS");need(out!=NULL,"export-ios needs TOTK_EXPORT_IOS=<dir>");export_ios_text(argv[1],out);return 0;}

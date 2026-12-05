@@ -1,57 +1,13 @@
 #!/usr/bin/env python3
-"""Merge a player's main-module code patches into the build, before the code is rewritten for Apple silicon.
+"""Merge .pchtxt, .ips and .ips32 edits for Ocarina of Time's main module before the native rewrite.
 
-The Mac app loads RomFS mods while it runs (docs/mods.md); a mod's ExeFS side - an IPS / IPS32 / pchtxt patch for the
-main module - cannot be applied while the game runs, because the code modules are rewritten for Apple silicon at
-build time and bound to the app by hash. It can be merged at build time instead, which is what this script does:
-
-    python3 build_app.py <game.xci> -k <prod.keys> --mod ~/Mods/SecondQuest
-
-What is merged (v1): the code patches for **main** only, read from `<mod>/exefs/`:
-
-  *.ips / *.ips32   an IPS / IPS32 patch, as emulators apply it to the NSO. Its offsets count the 0x100-byte NSO
-                    header (IPS numbers are main addresses + 0x100); here the same convention is reversed. The file
-                    names no module or build by itself, so it is read as a main patch only when it is named main, or
-                    main's build id the way Atmosphere and the mod managers name patches (exefs/<build id>.ips); a
-                    patch for another module, or named after another build of main, is left out with a note.
-  *.pchtxt          the community text form, read as the runtime's own TOTK_PCHTXT experiment reads it (plus the two
-                    switches it does not read yet - see the next line); the format is:
-                    "@nsobid-<build id>" must name this version's main, then "<main address> <hex bytes>" lines
-                    between "@enabled" and "@stop", with "@disabled" switching a section back off (a mod author who
-                    keeps an edit around without applying it). "@flag offset_shift 0x100" must come before the first
-                    patch line - it says the addresses leave the 0x100-byte NSO header out, which is how they are
-                    applied; a file without it, or with another shift, is refused rather than put 0x100 bytes off.
-                    "@flag print_values" (a display option of the patching tools) is accepted. The build id
-                    may be the 16-byte one (32 hex digits, as the rewriter's tables use it) or the 20 bytes the
-                    runtime compares.
-  main.npdm         ignored with a note: the native loader never reads a module's npdm (the module metadata comes
-                    from the tables built from the retail code).
-
-What is not (v1): an extra code module (`subsdk9` and the like) is **not loaded** - the app loads the three modules
-it was built from, so a module's own code never runs. The build says so, records it in the report, and still merges
-the main patches: a mod such as The Second Quest ships a hooking module whose trampolines do not install here, while
-its main patches and its RomFS do apply. A whole replacement main is refused instead: it would have to be verified
-as this version's code, which is what a patch is for. The mod's `romfs/` folder is the runtime path (docs/mods.md)
-and is not read here.
-
-Every patch is checked before it is applied:
-
-  * the input must be the verified retail main of the selected version (segment digests, NSO structure);
-  * an edit must land inside main's text, rodata or data - never in the padding the build writes its own veneers
-    into, and never outside the image;
-  * an edit must not touch a site the runtime or the rewriter patches itself (scripts/patch_sites.py), so a mod
-    cannot silently break the 60 FPS, real-time frame-step, render/output-resolution, ultrawide or cloth patches;
-  * two patch files must not change the same bytes.
-
-The result is a normal NSO again (segments uncompressed, header fields and digests recomputed), which the build
-rewrites exactly like the retail module: `rewritten/<version>/main.patched.bin` carries the mod's changes, the app
-is bound to that image's SHA-256, and the same code goes into an iPhone / iPad build.
-
-usage: mod_exefs.py apply --exefs <extracted/<version>/exefs> --mod <mod folder> --version v121
-                          --output <extracted/<version>/mod-exefs/main> [--report <json>]
-       mod_exefs.py sites --version v121 [--build-id <32 or 40 hex digits>]
+IPS files include the 0x100-byte NSO header in their offsets. They must name main or its build ID.
+PCHTXT files name the build ID and specify the offset shift explicitly. Additional modules and
+RomFS files use separate runtime paths. The report records each edited range for the launch-time
+conflict check.
 """
 import argparse
+from collections import Counter
 import hashlib
 import json
 import re
@@ -131,12 +87,18 @@ class Nso:
         self.image_size = max(self.image_size, self.segments[2].address + self.segments[2].size + self.bss)
 
     def _decompress(self, payload, size, name):
+        # The Switch 2 SDK can use ZBIC compression as well as LZ4.
+        decoder = str(Path(__file__).resolve().parents[1] / 'third_party/d2r')
+        if decoder not in sys.path:
+            sys.path.insert(0, decoder)
         try:
-            import lz4.block
-        except ImportError:
-            raise ModError(f'{self.source}: the {name} segment is compressed and the lz4 Python module is missing '
-                           f'(run it with the build\'s Python, or: python3.14 -m pip install -r games/totk/requirements.txt)')
-        return lz4.block.decompress(payload, uncompressed_size=size)
+            from nso_decode import decompress_segment
+            return decompress_segment(payload, self.flags, size)
+        except ImportError as e:
+            raise ModError(f'{self.source}: the {name} segment is compressed and its decoder is missing ({e}): run it '
+                           f'with the build\'s Python') from None
+        except ValueError as e:
+            raise ModError(f'{self.source}: the {name} segment does not decompress ({e})') from None
 
     def image(self):
         """The module as the game sees it: main addresses are offsets into this."""
@@ -168,7 +130,7 @@ class Nso:
         patches changed differs in the image the game runs. The header keeps everything this script does not own -
         the build ID in particular, which selects the rewriter's registered cuts."""
         out = bytearray(self.raw[:HEADER_SIZE])
-        struct.pack_into('<I', out, 0x0c, self.flags & ~0b111)          # no segment is compressed any more
+        struct.pack_into('<I', out, 0x0c, self.flags & ~(0b111 | 0x80))  # no segment is compressed any more (nor ZBIC)
         body, file_offset = bytearray(), HEADER_SIZE
         for index, segment in enumerate(self.segments):
             data = bytes(image[segment.address:segment.address + segment.size])
@@ -394,6 +356,119 @@ def skipped(args, mod, nso, retail_sha, notes, why):
     return report
 
 
+# Code mods may use text padding for data that decodes as instructions. Follow the hooks
+# and their code references to avoid rewriting bytes the mod never executes.
+SPECIAL = re.compile(r'(?<![\w.])[wx]18\b')
+VECTOR = re.compile(r'(?<![\w#.])(?:z\d+|p\d+|za)\b')        # SVE / SME registers: not on the Switch 2's CPU
+ENDS = ('b', 'br', 'ret', 'braa', 'brab', 'braaz', 'brabz', 'retaa', 'retab')
+BRANCHES = ('b', 'bl', 'cbz', 'cbnz', 'tbz', 'tbnz')
+
+
+def _special(word, ins):
+    if word & 0xFFE0001F == 0xD4000001: return 'svc'
+    if word & 0xFFFFFFE0 in (0xD53BD040, 0xD51BD040, 0xD53BD060): return 'tpidr'
+    if word & 0xFFFFFFE0 in (0xD53BE020, 0xD53BE040): return 'counter'
+    if ins is not None and SPECIAL.search(ins.op_str): return 'x18'
+    return None
+
+
+def code_map(retail, merged, text_size):
+    """(code words, data words, details) of the words in main's text the merge changed; ModError when the mod's code
+    cannot be followed (see above)."""
+    try:
+        import capstone
+    except ImportError:
+        raise ModError('reading a code mod needs the capstone Python module: run it with the build\'s Python') from None
+    md = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
+    md.detail = True
+    changed = {a for a in range(0, text_size & ~3, 4) if merged[a:a + 4] != retail[a:a + 4]}
+    decoded = {}
+
+    def dis(a):
+        if a not in decoded:
+            decoded[a] = next(md.disasm(bytes(merged[a:a + 4]), a), None)
+        return decoded[a]
+
+    def walk(start, known, sure):
+        """The changed words reached from start; (words, '') or (None, why) when it reaches a word that is no code."""
+        words, todo, seen = [], [start], set()
+        while todo:
+            a = todo.pop()
+            while a in changed and a not in seen and a not in known:
+                ins = dis(a)
+                if ins is None or VECTOR.search(ins.op_str):
+                    what = 'does not decode' if ins is None else f'is {ins.mnemonic} {ins.op_str}, not on the Switch 2\'s CPU'
+                    return None, f'main+{a:#x} {what}'
+                seen.add(a); words.append(a)
+                m = ins.mnemonic
+                if m in BRANCHES or m.startswith('b.'):
+                    target = ins.operands[-1].imm
+                    if target in changed:
+                        todo.append(target)
+                if m in ('br', 'braa', 'brab', 'braaz', 'brabz') and ins.op_str.split(',')[0] not in ('x16', 'x17'):
+                    if sure:
+                        raise ModError(f'main+{a:#x} {m} {ins.op_str}: a computed jump (a switch table) in the mod\'s '
+                                       f'code, which the rewriter cannot follow yet')
+                    return None, f'main+{a:#x}: a computed jump'
+                if m in ENDS:
+                    break
+                a += 4
+        return words, ''
+
+    code, hooks = set(), sorted(a for a in changed if retail[a:a + 4] != b'\0\0\0\0')
+    for hook in hooks:
+        words, why = walk(hook, code, True)
+        if words is None:
+            raise ModError(f'the code a hook of the mod runs cannot be followed ({why})')
+        code.update(words)
+    entries, refused, grew = 0, 0, True
+    tried = set()
+    while grew:
+        grew = False
+        for a in sorted(code):
+            ins, target = dis(a), None
+            if ins.mnemonic == 'adr':
+                target = ins.operands[1].imm
+            elif ins.mnemonic == 'adrp':
+                nxt = dis(a + 4)
+                if (nxt is not None and nxt.mnemonic == 'add' and len(nxt.operands) == 3
+                        and nxt.operands[1].reg == ins.operands[0].reg and nxt.operands[2].type == capstone.arm64.ARM64_OP_IMM):
+                    target = ins.operands[1].imm + nxt.operands[2].imm
+            if target is None or target % 4 or target not in changed or target in code or target in tried:
+                continue
+            tried.add(target)
+            words, _ = walk(target, code, False)
+            if words is None:
+                refused += 1                       # the address of data (a table, a string, a font)
+                continue
+            entries += 1
+            code.update(words)
+            grew = True
+    data = changed - code
+    def count(words):
+        specials = (_special(int.from_bytes(merged[a:a + 4], 'little'), dis(a)) for a in words)
+        return dict(sorted(Counter(kind for kind in specials if kind).items()))
+    details = dict(code_words=len(code), data_words=len(data), hooks=len(hooks), pointer_entries=entries,
+                   data_pointers=refused, special_in_code=count(code), special_in_data=sum(count(data).values()))
+    return code, data, details
+
+
+def write_data_words(path, data):
+    """<merged main>.data: the mod's data words in main's text as ranges, "<offset hex> <bytes>" a line, which the
+    rewriter (third_party/d2r/patch_nso.py) and structck.py read beside the module and leave as they are."""
+    lines, start, end = ['# a code mod\'s data in main\'s text (scripts/mod_exefs.py code_map): left as it is'], None, None
+    for a in sorted(data):
+        if a == end:
+            end += 4
+            continue
+        if start is not None:
+            lines.append(f'{start:#x} {end - start}')
+        start, end = a, a + 4
+    if start is not None:
+        lines.append(f'{start:#x} {end - start}')
+    path.write_text('\n'.join(lines) + '\n')
+
+
 def apply(args):
     mod = args.mod.expanduser().resolve()
     exefs = mod / 'exefs'
@@ -411,7 +486,7 @@ def apply(args):
     patches, notes = patch_files(exefs, nso.build_id)
     if (mod / 'romfs').is_dir():
         notes.append('romfs/: not merged (data mods are loaded while the game runs, from '
-                     '~/Library/Application Support/MacNativeGames/TOTK/mods/<version>; see docs/mods.md)')
+                     '~/Library/Application Support/MacNativeGames/OcarinaOfTime/mods/oot: the Launcher\'s Mods page)')
     if not patches:
         return skipped(args, mod, nso, retail_sha, notes,
                        f'no code patch for main ({", ".join(PATCH_SUFFIXES)}), so nothing is merged into it')
@@ -434,8 +509,7 @@ def apply(args):
                 site = hits[0][2]
                 raise ModError(f'{name}: main+{address:#x}..{address + len(payload):#x} overlaps a site the build or '
                                f'the runtime patches itself ({site.label} at {site.offset:#x}); a mod patch cannot '
-                               f'change it (leave that feature to the app: TOTK_FPS60, TOTK_REALTIME, TOTK_ASPECT, '
-                               f'TOTK_OUTPUT_RES, TOTK_RENDER_RES)')
+                               f'change it')
             for start in range(address, address + len(payload)):
                 if start in taken and taken[start] != name:
                     raise ModError(f'{name} and {taken[start]} both change main+{start:#x}')
@@ -455,10 +529,12 @@ def apply(args):
     output = args.output.expanduser().resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     encoded = nso.encode(image)
-    output.write_bytes(encoded)
-    back = Nso(output.read_bytes())
+    _, data, layout = code_map(nso.image(), image, nso.segments[0].size)
+    back = Nso(encoded)
     if bytes(back.image()) != bytes(image):
         raise ModError(f'{output}: the merged module does not read back as the patched image')
+    output.write_bytes(encoded)
+    write_data_words(output.with_name(output.name + '.data'), data)
 
     folder_sha = hashlib.sha256(''.join(f'{p.relative_to(mod).as_posix()}\t{sha256_file(p)}\n'
                                         for p in patches).encode()).hexdigest()
@@ -466,7 +542,7 @@ def apply(args):
                   build_id=nso.build_id[:32], retail_main_sha256=retail_sha, patched_main_sha256=sha256_bytes(encoded),
                   rewritten_main_sha256=None, compressions=sum(s.compressed for s in nso.segments),
                   segments=[dict(name=s.name, address=f'{s.address:#x}', size=f'{s.size:#x}') for s in nso.segments],
-                  patches=applied, edit_bytes=total_bytes, reserved_sites=len(reserved), notes=notes)
+                  patches=applied, edit_bytes=total_bytes, reserved_sites=len(reserved), notes=notes, layout=layout)
     report_path = (args.report.expanduser().resolve() if args.report else output.with_name('mod-exefs.json'))
     report_path.write_text(json.dumps(report, indent=2) + '\n')
 
@@ -475,6 +551,9 @@ def apply(args):
     print(f'mod: {args.version}, main build {report["build_id"]}; {len(reserved)} reserved sites untouched')
     for note in notes:
         print(f'mod: {note}')
+    print(f"mod: its code {layout['code_words']} words from {layout['hooks']} hooks and {layout['pointer_entries']} "
+          f"pointers ({layout['special_in_code'] or 'nothing'} to rewrite), its data {layout['data_words']} words "
+          f"({layout['special_in_data']} of them read like instructions the rewriter changes: left as they are)")
     print(f'mod: merged main written to {output}')
     return report
 

@@ -68,7 +68,7 @@ OOT = GameSpec(
     bundle_id='org.macnativegames.oot',
     data_folder='OcarinaOfTime',
     assets_dir='games/oot/assets',
-    versions=(VersionSpec('v131072', 'v131072', 'expected-v131072.json'),),
+    versions=(VersionSpec('oot', 'v131072', 'expected-v131072.json'),),
     slot_folder='TOTK',
 )
 
@@ -113,15 +113,13 @@ ODYSSEY = GameSpec(
     versions=(VersionSpec('v262144', '1.3.0', 'expected-local-update.json'),),
 )
 
-# The games MNG Launcher's game pages serve, and which pages each has (tools/builder_jobs/tabs.py TABS; the window shows
-# these only: MNG-Launcher mac/ Model.swift gamePages). Ocarina of Time (user 2026-11-13): Controls, Storage and Saves;
-# its Settings and Mods are not written for it yet.
+# Keep PAGES in sync with the Launcher's Model.gamePages.
 PAGE_GAMES = {**GAMES, OOT.id: OOT, ACNH.id: ACNH, EOW.id: EOW, ODYSSEY.id: ODYSSEY}
 # 诊断模式 (2026-11-13) was removed 2026-11-15 (user: "去掉诊断模式 快速启动 默认带诊断"): a quick App starts with its
 # diagnostics itself (games/oot/app/launcher.m).
 PAGES = {'totk': ('settings', 'mods', 'controls', 'storage', 'saves'),
          'botw': ('settings', 'mods', 'controls', 'storage', 'saves'),
-         'oot': ('controls', 'storage', 'saves'),
+         'oot': ('mods', 'controls', 'storage', 'saves'),
          'acnh': ('controls', 'storage', 'saves'),
          'eow': ('controls', 'storage', 'saves'),
          'odyssey': ('controls', 'storage', 'saves')}

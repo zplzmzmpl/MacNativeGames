@@ -83,6 +83,12 @@ Quit the game and connect the external drive if it holds the build work folder. 
 
 Launcher uses its bundled source. To apply a new commit from this fork, install a Launcher build that includes it. [Launcher maintenance guide](../../../maintenance.zh-CN.md)
 
+## Install mods
+
+Open Mods from Ocarina of Time's card in MNG Launcher and add a folder or archive for v131072. For RomFS mods, enable the mods, quit the game, and select Apply mods. The set loads on the next launch and takes precedence over a separate keyboard icon preset.
+
+To use `.pchtxt`, `.ips`, or `.ips32` patches for `main`, enable the mod's code and run a full build with your original v131072 `.nup` or dump folder. Run another full build after switching the code off. Express and fast updates preserve the code already installed. From the command line, `--mod <folder>` merges patches from the folder's `exefs/` directory. Apply RomFS changes separately in MNG Launcher.
+
 ## When the build stops
 
 Read the `ERROR:` line and the log file in `<work folder>/logs/`, fix the cause, and run the same command again.

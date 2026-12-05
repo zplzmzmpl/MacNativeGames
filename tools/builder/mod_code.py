@@ -1,14 +1,9 @@
-"""Code mods through the build (S5.4, C3 with R1-R3). The model: no window.
+"""Stage a library's enabled ExeFS patches for a full build.
 
-A valid library mod whose code check is ok or unchecked can be included in the next build; build_app.py merges it
-(--mod) and decides. --mod is passed only for Tears of the Kingdom and only with an update file (the build's version is
-the update's; a patch for another build of main stops it early, in the update's step_code, and the app is not replaced).
-At a full build's start (MNG Launcher's build job, tools/builder_jobs/code_mods.compose), the included mods' patch files (.pchtxt, .ips, .ips32 only) are copied
-into <library>/Builder code mods/exefs: a .pchtxt as <mod id>-<name>.pchtxt (its name carries no meaning, its @nsobid
-does), an .ips under its own name, and two IPS patches for main are refused before the build. The composed set (mod ids
-and each file's SHA-256) is kept by the build job, and code-in-app.json records it under the app's path (a player may
-have two apps) only on that run's success; a failed or cancelled build leaves the record as it was. A successful TOTK
-build with no code (none switched on, or no update file) records an empty set (O2)."""
+Keep IPS file names because they can identify the target build. PCHTXT files carry their own
+build ID, so prefix their names with the mod ID. Record the patch digests per App after a
+successful build so pending changes can be detected even when several Apps share a library.
+"""
 import hashlib
 import json
 import os
@@ -35,9 +30,13 @@ def set_code(library, mod_id, on, validation):
     library.state['code'] = [m for m in library.state['order'] if m in code or (on and m == mod_id)]
 
 
+def supports_build(game_id, has_update):
+    # Ocarina of Time's dump already contains the update.
+    return game_id == 'oot' or (game_id == 'totk' and bool(has_update))
+
+
 def planned(library, game_id, has_update):
-    """The mods whose code the next build would include ((), when --mod would not be passed)."""
-    return tuple(included(library)) if game_id == 'totk' and has_update else ()
+    return tuple(included(library)) if supports_build(game_id, has_update) else ()
 
 
 def folder(library):

@@ -446,12 +446,13 @@ int runtime_app_launch(int argc, char **argv, char ***boot) {
             if (!getenv("TOTK_CLOUD_SAVE_DIR") && !getenv("TOTK_CLOUD_SAVE_FOLDER") && !chosen.length) chosen = cloud_folder_offer(sync);
             if (!getenv("TOTK_CLOUD_SAVE_DIR") && chosen.length) setenv("TOTK_CLOUD_SAVE_FOLDER", chosen.fileSystemRepresentation, 0);
         }
-        /* Player mods (runtime/romfs.c): <data>/mods/<version>/manifest.tsv, when present. With no controller connected at
-           start, <data>/mods/<version>-keyboard takes its place when it holds a manifest (keyboard key icons in the prompts:
-           scripts/make_button_icons.py --style keyboard or azerty). The fonts are read once, so it holds for the session. */
+        /* Keep a Launcher-applied mod set active even when the keyboard preset is available. */
         NSString *mods = [data stringByAppendingPathComponent:@"mods/" TOTK_GAME_DIR];
         NSString *keyboardMods = [mods stringByAppendingString:@"-keyboard"];
-        if (!getenv("TOTK_ROMFS_MODS") && [NSFileManager.defaultManager fileExistsAtPath:[keyboardMods stringByAppendingPathComponent:@"manifest.tsv"]] &&
+        NSFileManager *modFiles = NSFileManager.defaultManager;
+        BOOL managedMods = [modFiles fileExistsAtPath:[mods stringByAppendingPathComponent:@".made-by-builder"]] &&
+            [modFiles fileExistsAtPath:[mods stringByAppendingPathComponent:@"manifest.tsv"]];
+        if (!getenv("TOTK_ROMFS_MODS") && !managedMods && [modFiles fileExistsAtPath:[keyboardMods stringByAppendingPathComponent:@"manifest.tsv"]] &&
             !controller_connected())
             mods = keyboardMods;
         setenv("TOTK_ROMFS_MODS", mods.fileSystemRepresentation, 0);

@@ -98,8 +98,15 @@ class OcarinaPlan(unittest.TestCase):
                     self.assertEqual(plan['kind'], kind, plan)
 
     def test_the_update_refuses_with_the_same_check(self):
-        text = (ROOT / 'games/oot/build.py').read_text()
-        self.assertIn('blocker=update_blocker(work,mode,remake=remake)\n    if blocker:raise ValueError(blocker)', text)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            work = root / 'work'
+            app = oot_app(root, work)
+            build = oot_build()
+            with mock.patch.object(build, 'update_blocker', return_value='different code mods') as check:
+                with self.assertRaisesRegex(ValueError, 'different code mods'):
+                    build.update_runtime(app, work, remake=True)
+            check.assert_called_once_with(work, 'full', remake=True, app=app)
 
     def test_launcher_disables_an_update_only_when_both_inputs_match(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -209,6 +216,8 @@ class FastUpdateBlocker(unittest.TestCase):
         (seed / 'seed-manifest.json').write_text(json.dumps({'translation_context_sha256': context, 'nvn_depth_mode': 'minus-w'}))
         (libraries / 'libraries-manifest.json').write_text('{}')
         expected = json.loads((ROOT / 'games/oot/assets/expected-v131072.json').read_text())['rewritten_sha256']
+        for name in expected:
+            (tree / 'rewritten/oot' / name).touch()
         return build, root / 'work', expected
 
     def test_a_changed_chain_stops_the_express_update_only(self):

@@ -1,22 +1,34 @@
-"""The code patches of the player's mods in a full build, as the old window put them in (tools/builder/controller_mods
-_build_library / _compose, S5.4): only Tears of the Kingdom with an update file, the mods whose code is switched on on the
-Mods page composed into one --mod folder, and their record written only when the build succeeded (an empty set is
-recorded too, so a build after the code was switched off clears it). The rules stay in tools/builder/mod_code.py."""
+"""Pass the enabled code mods to a full build and record them only after it succeeds."""
 from functools import partial
 from pathlib import Path
 
 from tools.builder_jobs import repo
 
 
-def compose(plan, home):
-    """(['--mod', folder] or [], the writer to call with the app after a successful build, or None)."""
-    if plan.get('game') != 'totk' or not plan.get('update'):
-        return [], None
+def _library(plan, home):
     from tools.builder import controller_mods, mod_code, mod_tools
-    from tools.builder.games import GAMES
-    spec, version = GAMES['totk'], controller_mods.LATEST['totk']
+    from tools.builder.games import PAGE_GAMES
+    game = plan.get('game')
+    if not mod_code.supports_build(game, plan.get('update')):
+        return None
+    spec, version = PAGE_GAMES[game], controller_mods.LATEST[game]
     if not mod_tools.supported(repo.REPO, spec, version):
+        return None
+    return controller_mods._library(repo.REPO, spec, version, Path(home) / 'Library/Application Support/MacNativeGames')
+
+
+def pending(plan, home, app):
+    from tools.builder import mod_code
+
+    library = _library(plan, home)
+    return library is not None and mod_code.pending(library, app)
+
+
+def compose(plan, home):
+    from tools.builder import mod_code
+
+    library = _library(plan, home)
+    if library is None:
         return [], None
-    library = controller_mods._library(repo.REPO, spec, version, Path(home) / 'Library/Application Support/MacNativeGames')
-    folder, record = mod_code.compose(library, mod_code.planned(library, 'totk', True))
+    folder, record = mod_code.compose(library, mod_code.included(library))
     return (['--mod', str(folder)] if folder else []), partial(mod_code.write_record, library.root, record)

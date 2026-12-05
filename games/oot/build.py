@@ -634,6 +634,9 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     else:raise ValueError('invalid Mac game-data mode')
     rewrites=data/'rewritten/oot';rewrites.mkdir(parents=True)
     for module in sorted((tree/'rewritten/oot').glob('*.patched.bin')):clone_file(module,rewrites/module.name)
+    for name in (MOD_EDITS, MOD_DATA):
+        if (tree/'rewritten/oot'/name).is_file():
+            clone_file(tree/'rewritten/oot'/name, rewrites/name)
     clone_file(tree/'build/shader-map.tsv',data/'build/shader-map.tsv')
     title,manifest=lists   # the archive's lists, beside the shader map, where the runtime and the launcher look (build_app.py resolve_lists)
     clone_file(title,data/'build/pso_title.tsv');clone_file(manifest,data/'build/pso_manifest.tsv')
@@ -734,7 +737,7 @@ def seed_context_matches(tree,metadata):
             return True
     return False
 
-def update_blocker(work, mode='full', remake=False):
+def update_blocker(work, mode='full', remake=False, *, app=None):
     """Return the reason an update would fail, or an empty string.
 
     Title-only and fast updates rebuild their shader seed. Both still require the game's extracted files
@@ -753,8 +756,11 @@ def update_blocker(work, mode='full', remake=False):
         if not seed_context_matches(tree,metadata):
             return 'the translation chain or the translator changed, or the seed is older than the request checks (2026-11-11): the shaders need the full build'
     expected=json.loads((GAME/'assets/expected-v131072.json').read_text())
+    if reason := update_mod_blocker(tree, app, expected['rewritten_sha256']['main.patched.bin']):
+        return reason
     for name,want in expected['rewritten_sha256'].items():
-        if sha(tree/'rewritten/oot'/name)!=want:return 'rewritten module differs from this repository: run the full build: '+name
+        if name != 'main.patched.bin' and file_sha(tree/'rewritten/oot'/name) != want:
+            return 'rewritten module differs from this repository: run the full build: '+name
     return ''
 
 def update_runtime(app,work=None,remake=False,shared=None):
@@ -770,7 +776,7 @@ def update_runtime(app,work=None,remake=False,shared=None):
     tree=work/'oot'
     mode=shader_mode(app)
     if mode=='none':mode='full'   # an update always carries shaders, as before (an App of OOT_BUNDLE_SHADERS=0 gets them all)
-    blocker=update_blocker(work,mode,remake=remake)
+    blocker=update_blocker(work,mode,remake=remake,app=app)
     if blocker:raise ValueError(blocker)
     if remake and mode!='title':print('fast update: every shader is translated again from the work folder (a new translation chain or translator)',flush=True)
     told=False
@@ -803,6 +809,9 @@ def update_shaders(app,listfile,work=None):
     is: no source sync and no runtime build, so the shaders are of the runtime the App carries."""
     app=Path(app).resolve();work=Path(work).expanduser().resolve() if work else build_helpers().recorded_work_folder(app,'OcarinaOfTime_build')[0]
     tree=work/'oot'
+    expected=json.loads((GAME/'assets/expected-v131072.json').read_text())
+    if reason := update_mod_blocker(tree, app, expected['rewritten_sha256']['main.patched.bin']):
+        raise ValueError(reason)
     # the App's own seed (a quick App's is shader-seed-title): its translations are of this repository's chain and translator
     manifest=shader_dirs(tree,shader_mode(app))[0]/'seed-manifest.json'
     for needed in (manifest,tree/'extracted/oot/romfs/index.json',work/'build/oot-native'):
@@ -900,10 +909,88 @@ def prepare_app_icon(py, tree, run):
         (tree / 'build/AppIcon.icns').unlink(missing_ok=True)
         print('   no app icon, the app gets the default one (logs/app-icon.log says why)', flush=True)
 
+MOD_MAIN = 'extracted/oot/mod-exefs/main'
+MOD_REPORT = 'extracted/oot/mod-exefs.json'
+MOD_EDITS = 'main.mod-edits.txt'
+MOD_DATA = 'main.mod-data.txt'
+
+
+def merge_mod_code(tree, mod, run, py):
+    """Stage the ExeFS edits separately from the last verified rewrite."""
+    staged = tree/MOD_MAIN
+    report = staged.with_name('merge.json')
+    if staged.parent.exists():
+        shutil.rmtree(staged.parent)
+    run([py, 'scripts/mod_exefs.py', 'apply', '--exefs', tree/'extracted/oot/exefs', '--mod', mod,
+         '--version', 'oot', '--output', staged, '--report', report], 'mod-exefs')
+    merged = json.loads(report.read_text())
+    if merged.get('status') == 'skipped':
+        print(f'code mod: {mod.name} has no patches for main', flush=True)
+        return None
+    if merged.get('status') != 'pass' or merged.get('version') != 'oot':
+        raise ValueError(f'{report} is not a merge report for oot')
+    merged['rewriter_sha256'] = sha(GAME/'third_party/d2r/patch_nso.py')
+    merged['data_map_sha256'] = sha(staged.with_suffix('.data'))
+    if not mod_rewrite_current(tree):
+        previous = json.loads((tree/MOD_REPORT).read_text())
+        if all(previous[key] == merged[key] for key in ('patched_main_sha256', 'data_map_sha256')):
+            merged['rewritten_main_sha256'] = previous['rewritten_main_sha256']
+    print(f"code mod: merged {merged['edit_bytes']} bytes from {mod.name} before the rewrite", flush=True)
+    return merged
+
+
+def write_mod_edits(path, merged):
+    lines = ['# offset size patch']
+    for patch in merged['patches']:
+        name = patch['file'].replace('\n', ' ').replace('\r', ' ')
+        for edit in patch['edits']:
+            lines.append(f"{edit['address']} {edit['size']} {name}")
+    path.write_text('\n'.join(lines)+'\n')
+
+def file_sha(path):
+    return sha(path) if path.is_file() else None
+
+
+def mod_rewrite_current(tree):
+    """Validate the recorded module and edit ranges against the current rewriter."""
+    try:merged=json.loads((tree/MOD_REPORT).read_text())
+    except (OSError,ValueError):return 'no record of a merged code mod'
+    if not isinstance(merged, dict) or merged.get('status') != 'pass' or merged.get('version') != 'oot':
+        return 'no record of a merged code mod'
+    if merged.get('rewriter_sha256')!=sha(GAME/'third_party/d2r/patch_nso.py'):return 'the rewriter changed since the code mod was merged'
+    rewritten = tree/'rewritten/oot'
+    if not merged.get('rewritten_main_sha256') or file_sha(rewritten/'main.patched.bin') != merged['rewritten_main_sha256']:
+        return 'main is not the recorded rewrite of the merged code mod'
+    for name, key in ((MOD_EDITS, 'edits_sha256'), (MOD_DATA, 'data_map_sha256')):
+        if not merged.get(key) or file_sha(rewritten/name) != merged[key]:
+            return f'rewritten/oot/{name} is missing or differs from the recorded code mod'
+    return ''
+
+
+def update_mod_blocker(tree, app, retail_main_sha):
+    """An update must preserve the code installed by the last full build."""
+    rewritten = tree/'rewritten/oot'
+    main_sha = file_sha(rewritten/'main.patched.bin')
+    modded = main_sha != retail_main_sha or any((rewritten/name).exists() for name in (MOD_EDITS, MOD_DATA))
+    if modded and (reason := mod_rewrite_current(tree)):
+        return f'rewritten module differs from this repository: run the full build: main.patched.bin ({reason})'
+    if app is not None:
+        installed = Path(app)/'Contents/Resources/totk/rewritten/oot'
+        installed_modded = any((installed/name).exists() for name in (MOD_EDITS, MOD_DATA))
+        if modded or installed_modded:
+            if (file_sha(installed/'main.patched.bin') != main_sha or
+                any(file_sha(installed/name) != file_sha(rewritten/name) for name in (MOD_EDITS, MOD_DATA))):
+                return 'the work folder has different code mods from the installed app: run the full build'
+    return ''
+
+
 def build(args, source):
     if args.platform not in ('macos','ios'):raise ValueError('Ocarina of Time has macOS and iOS build paths only')
     device=args.platform=='ios'
-    if args.update or args.dlc or args.mod:raise ValueError('use the complete original update 131072 in the dump/NUP')
+    if args.update or args.dlc:raise ValueError('use the complete original update 131072 in the dump/NUP')
+    mod=Path(args.mod).expanduser().resolve() if args.mod else None
+    if mod and device:raise ValueError('--mod requires a macOS build')
+    if mod and not mod.is_dir():raise ValueError(f'--mod {mod}: not a folder')
     source=Path(source).resolve()
     out=args.out.expanduser().resolve() if args.out else source.parent/'Ocarina of Time.app'
     # without --work: the folder the app records, else MacNativeGames-work/oot beside the apps folder (build_app.default_work)
@@ -966,15 +1053,34 @@ def build(args, source):
         rom['directories']=sorted(str(p.relative_to(folder))for p in folder.rglob('*')if p.is_dir());index.write_text(json.dumps(rom)+'\n')
     run([py,'scripts/prepare_modules.py',code,'--output',extracted/'elf'],'verify-original-modules')
     rewritten=tree/'rewritten/oot';rewritten.mkdir(parents=True,exist_ok=True)
+    merged=merge_mod_code(tree,mod,run,py) if mod else None
     def rewrite(name):
-        target=rewritten/(name+'.patched.bin');want=expected['rewritten_sha256'].get(target.name)
-        if not target.exists() or sha(target)!=want:run([py,'third_party/d2r/patch_nso.py',code/name,rewritten,name],'rewrite-'+name)
-        run([py,'third_party/d2r/structck.py',rewritten,name,code/name],'verify-rewrite-'+name)
-        if sha(target)!=want:raise ValueError('rewrite differs from verified rules: '+name)
+        modded = merged is not None and name == 'main'
+        source = tree/MOD_MAIN if modded else code/name
+        target = rewritten/(name+'.patched.bin')
+        want = merged['rewritten_main_sha256'] if modded else expected['rewritten_sha256'][target.name]
+        if not want or file_sha(target) != want:
+            run([py, 'third_party/d2r/patch_nso.py', source, rewritten, name], 'rewrite-'+name)
+        run([py, 'third_party/d2r/structck.py', rewritten, name, source], 'verify-rewrite-'+name)
+        if not modded and sha(target) != want:
+            raise ValueError('rewrite differs from verified rules: '+name)
     with concurrent.futures.ThreadPoolExecutor(2)as pool:list(pool.map(rewrite,['main','subsdk0','sdk']))
+    if merged:
+        merged['rewritten_main_sha256'] = sha(rewritten/'main.patched.bin')
+        write_mod_edits(rewritten/MOD_EDITS, merged)
+        merged['edits_sha256'] = sha(rewritten/MOD_EDITS)
+        shutil.copyfile((tree/MOD_MAIN).with_suffix('.data'), rewritten/MOD_DATA)
+        report = tree/MOD_REPORT
+        temporary = report.with_suffix('.partial')
+        temporary.write_text(json.dumps(merged, indent=2)+'\n')
+        temporary.replace(report)
+    else:
+        for path in (rewritten/MOD_EDITS, rewritten/MOD_DATA, tree/MOD_REPORT):
+            path.unlink(missing_ok=True)
     hashes={str(p.relative_to(tree)):sha(p)for p in [*(code/n for n in ('main','subsdk0','sdk')),*(rewritten/(n+'.patched.bin')for n in ('main','subsdk0','sdk'))]}
     report=tree/'analysis/oot-port/phase12-validation.json';report.parent.mkdir(parents=True,exist_ok=True)
-    report.write_text(json.dumps(dict(format=1,status='pass',rom_version='oot',module_file_sha256=hashes),indent=2)+'\n')
+    report.write_text(json.dumps(dict(format=1,status='pass',rom_version='oot',module_file_sha256=hashes,
+                                      **({'mod_exefs':{k:merged[k]for k in('folder','folder_sha256','patches','edit_bytes','patched_main_sha256','rewritten_main_sha256','rewriter_sha256','notes')}}if merged else{})),indent=2)+'\n')
     for script in ('prepare_runtime.py','prepare_romfs_backend.py'):run([py,'scripts/'+script,'--version','oot'],script[:-3])
     print('shared fonts: '+prepare_fonts(tree/'extracted/firmware/shared-fonts',args.shared_fonts),flush=True)
     run([py,'scripts/prepare_shared_fonts.py','--version','oot'],'prepare-shared-fonts')

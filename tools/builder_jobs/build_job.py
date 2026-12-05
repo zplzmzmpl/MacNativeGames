@@ -79,7 +79,9 @@ def command(request, python=sys.executable):
         work = b.default_work(out, plan['game'])[0] if out.is_dir() or not work_root else Path(work_root).expanduser() / plan['game']
     except b.BuildError as error:
         raise Refused(str(error)) from None
-    if out.is_dir():
+    from tools.builder_jobs import code_mods
+    home = Path(os.environ.get('MNG_HOME') or Path.home())
+    if out.is_dir() and not code_mods.pending(plan, home, out):
         up = express_plan(out, python, quick=bool(request.get('quick')))
         if up['kind'] in ('express', 'fast') and up.get('game') == plan['game']:
             return (repo.UPDATE_RUNTIME, [str(out)] + (['--seed'] if up['kind'] == 'fast' else []), Path(up['work']), out,
@@ -298,7 +300,7 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
 def mods_note(game, app, ok, error):
     """The Mods page's line after a build of this app (tab_mods.after_build): a code patch for another build stopped it,
     or the applied mods no longer fit the new app; '' for other games or when there is nothing to say."""
-    if game not in ('totk', 'botw') or not Path(app).is_dir():
+    if game not in ('oot', 'totk', 'botw') or not Path(app).is_dir():
         return ''
     from tools.builder_jobs.tabs import call
     answer = call('mods', 'after_build', app, {'ok': ok, 'error': error}, os.environ.get('MNG_HOME'))

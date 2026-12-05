@@ -34,7 +34,7 @@
 #else
 #define TOTK_APPLICATION_ID 0x0100f2c0115b6000ULL
 #endif
-enum { M_FREE, M_SAVE, M_TEMP, M_CACHE };
+enum { M_FREE, M_SAVE, M_TEMP, M_CACHE, M_SD };
 enum { OPEN_READ = 1, OPEN_WRITE = 2, OPEN_APPEND = 4 };
 #define FILE_BASE 0x200000000ULL
 #define DIR_BASE 0x300000000ULL
@@ -240,6 +240,14 @@ static unsigned create_cache(int index, int64_t size, int64_t journal) {
     return 0;
 }
 static unsigned delete_cache(int index) { ready(); char p[1100]; cache_dir(index, p, sizeof p); return remove_tree(p) ? R_TARGET_NOT_FOUND : 0; }
+/* Emulator-style SD files live alongside the game's profile. */
+static unsigned mount_sdcard(const char *name) {
+    ready(); char p[1100];
+    const char *slash = strrchr(profile, '/');
+    if (slash) snprintf(p, sizeof p, "%.*s/sdmc", (int)(slash - profile), profile); else snprintf(p, sizeof p, "sdmc");
+    make_dir_tree(p);
+    return mount_add(name, M_SD, p);
+}
 static unsigned mount_cache(const char *name, int index) {
     ready(); char p[1100]; cache_dir(index, p, sizeof p); struct stat st;
     if (stat(p, &st) || !S_ISDIR(st.st_mode)) return R_TARGET_NOT_FOUND;
@@ -470,6 +478,7 @@ void *runtime_fs_host_override(const char *name) {
         {"_ZN2nn2fs12SetAllocatorEPFPvmEPFvS1_mE", fs_allocator},
         {"_ZN2nn2fs25GetCurrentThreadFsContextEv", get_fs_context}, {"_ZN2nn2fs25SetCurrentThreadFsContextEPKNS0_9FsContextE", set_fs_context},
         {"_ZN2nn2fs18IsSaveDataExistingERKNS_7account3UidE", own_save_exists}, {"_ZN2nn2fs14EnsureSaveDataERKNS_7account3UidE", ensure_save},
+        {"_ZN2nn2fs11MountSdCardEPKc", mount_sdcard},
         {"_ZN2nn2fs21MountTemporaryStorageEPKc", mount_temp}, {"_ZN2nn2fs7UnmountEPKc", unmount}, {"_ZN2nn2fs6CommitEPKc", commit},
 #ifdef GAME_BOTW
         {"_ZN2nn2fs14CommitSaveDataEPKc", commit},   /* SDK 7 (Breath of the Wild 1.6.0) */

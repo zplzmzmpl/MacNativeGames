@@ -5,6 +5,7 @@
    Bananza's engine (sead / agl / gsys) uses too, take the lock with a plain ldxr. */
 #include "game_patches.h"
 #include "game_version.h"
+#include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,7 @@
 #include "ns2_resolution.h"
 #include "bananza_display.h"
 #include "pokopia_display.h"
+#include "mod_edits_guard.h"
 
 #if defined(GAME_OOT) && !TARGET_OS_IPHONE
 #include "oot_timestep.h"
@@ -165,12 +167,22 @@ float runtime_aspect_start(void) {
    (a store-exclusive on the same base register within 16 instructions) gets the acquire bit. Why: game_patches_wonder.c. */
 static int excl_ld(uint32_t w) { return (w & 0x3ffffc00u) == 0x085f7c00u || (w & 0xbfff8000u) == 0x887f0000u; }   /* ldxr{b,h} / ldxp */
 static int excl_st(uint32_t w) { return (w & 0x3fe07c00u) == 0x08007c00u || (w & 0xbfe00000u) == 0x88200000u; }   /* st{l}xr{b,h} / st{l}xp */
-static unsigned excl_acquire(uint8_t *code, size_t n, int write) {
+static int mod_data_word(const uint8_t *data, size_t word) {
+    return data && (data[word / 8] & (1u << (word % 8)));
+}
+
+static unsigned excl_acquire(uint8_t *code, size_t n, int write, const uint8_t *mod_data) {
     unsigned done = 0; uint32_t *w = (uint32_t *)(void *)code; size_t words = n / 4;
     for (size_t i = 0; i < words; i++) {
-        if (!excl_ld(w[i])) continue;
+        if (!excl_ld(w[i]) || mod_data_word(mod_data, i)) continue;
         uint32_t rn = (w[i] >> 5) & 31;
-        for (size_t j = i + 1; j < words && j <= i + 16; j++) if (excl_st(w[j]) && ((w[j] >> 5) & 31) == rn) { if (write) w[i] |= 0x8000u; done++; break; }
+        for (size_t j = i + 1; j < words && j <= i + 16; j++) {
+            if (mod_data_word(mod_data, j)) break;
+            if (!excl_st(w[j]) || ((w[j] >> 5) & 31) != rn) continue;
+            if (write) w[i] |= 0x8000u;
+            done++;
+            break;
+        }
     }
     return done;
 }
@@ -656,8 +668,85 @@ static void patch_oot_render_target_pool(Module *m) {
     fprintf(stderr, "[oot] render target pool %llu MiB (the game's own is 305 MiB; OOT_RT_POOL_MB)\n", (unsigned long long)(bytes >> 20));
 }
 #endif
+#if !TARGET_OS_IPHONE
+static int read_mod_ranges(const char *path, uint64_t limit, ModEdits *me) {
+    memset(me, 0, sizeof *me);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        if (errno == ENOENT) return 0;
+        runtime_fail("cannot open the code mod ranges: build the app again");
+    }
+    char *text = NULL;
+    size_t n = 0, cap = 0;
+    char chunk[65536];
+    size_t got;
+    while ((got = fread(chunk, 1, sizeof chunk, f)) > 0) {
+        if (n + got > (size_t)MOD_EDITS_MAX * 512) runtime_fail("code mod range file is too large");
+        if (n + got + 1 > cap) {
+            cap = (n + got + 1) * 2;
+            char *grown = realloc(text, cap);
+            if (!grown) runtime_fail("code mod ranges: out of memory");
+            text = grown;
+        }
+        memcpy(text + n, chunk, got);
+        n += got;
+    }
+    if (ferror(f) || !text || memchr(text, 0, n)) runtime_fail("cannot read the code mod ranges: build the app again");
+    fclose(f);
+    text[n] = 0;
+    char err[256];
+    if (mod_edits_parse(text, limit, me, err, sizeof err)) {
+        fprintf(stderr, "[mod] %s: %s\n", path, err);
+        runtime_fail("the app's code mod ranges are damaged: build the app again");
+    }
+    free(text);
+    return 1;
+}
+
+static void mod_edits_open(Module *m, ModEdits *me) {
+    if (!read_mod_ranges(MOD_EDITS_PATH, m->file_size, me)) return;
+    if (mod_edits_snapshot(me, m->base)) runtime_fail("code mod ranges: out of memory");
+    if (me->n) fprintf(stderr, "[mod] code patches merged into main: %u ranges, %zu bytes; this runtime's game patches must leave them as they are\n", me->n, me->bytes);
+}
+
+static uint8_t *mod_data_open(Module *m) {
+    ModEdits ranges;
+    if (!read_mod_ranges(MOD_DATA_PATH, m->text_end, &ranges)) {
+        if (access(MOD_EDITS_PATH, F_OK) == 0) runtime_fail("the code mod data map is missing: build the app again");
+        return NULL;
+    }
+    uint8_t *data = NULL;
+    if (ranges.n) {
+        data = calloc((m->text_end / 4 + 7) / 8, 1);
+        if (!data) runtime_fail("code mod data map: out of memory");
+        for (unsigned i = 0; i < ranges.n; i++) {
+            const ModEdit *range = &ranges.e[i];
+            if ((range->off | range->size) % 4) runtime_fail("unaligned code mod data range");
+            for (size_t word = range->off / 4; word < (range->off + range->size) / 4; word++)
+                data[word / 8] |= 1u << (word % 8);
+        }
+    }
+    mod_edits_free(&ranges);
+    return data;
+}
+
+static void mod_edits_verify(Module *m, ModEdits *me) {
+    uint64_t at = 0; int i = me->n ? mod_edits_changed(me, m->base, &at) : -1;
+    if (i >= 0) {
+        fprintf(stderr, "[mod] %s changes main+%#llx..+%llu, and a game patch of this runtime changed main+%#llx in it: the two cannot both apply\n",
+                me->e[i].file, (unsigned long long)me->e[i].off, (unsigned long long)me->e[i].size, (unsigned long long)at);
+        runtime_fail("a code mod changes code this runtime patches itself (the log names the patch file and the address): switch that mod's code off on the Mods page and build again");
+    }
+    if (me->n) fprintf(stderr, "[mod] the %u code mod ranges are untouched by this runtime's game patches\n", me->n);
+    mod_edits_free(me);
+}
+#endif
+
 void runtime_game_patches(Module *m) {
     if (strcmp(m->name, "main")) runtime_fail("game patches expect the main module");
+#if !TARGET_OS_IPHONE
+    ModEdits mod_edits; mod_edits_open(m, &mod_edits);
+#endif
     if (getenv("TOTK_PCHTXT") || getenv("TOTK_ASPECT"))
         fprintf(stderr, "[totk] %s: TOTK_PCHTXT and TOTK_ASPECT are not supported; ignored\n", GAME_NAME);
 #ifdef GAME_DKB
@@ -674,10 +763,19 @@ void runtime_game_patches(Module *m) {
 #elif defined(GAME_OOT)
     oot_ios_fixed_res(m);
 #endif
+#if !TARGET_OS_IPHONE
+    mod_edits_verify(m, &mod_edits);
+#endif
     const char *a = getenv("TOTK_EXCL_ACQUIRE");
     if (TARGET_OS_IPHONE || getenv("TOTK_EXPORT_IOS") || !a || strcmp(a, "0")) {
         const int write = !TARGET_OS_IPHONE;
-        unsigned t = excl_acquire(m->base, m->text_end, write), p = excl_acquire(m->base + m->patch_off, m->file_size - m->patch_off, write);
+        uint8_t *mod_data = NULL;
+#if !TARGET_OS_IPHONE
+        mod_data = mod_data_open(m);
+#endif
+        unsigned t = excl_acquire(m->base, m->text_end, write, mod_data);
+        unsigned p = excl_acquire(m->base + m->patch_off, m->file_size - m->patch_off, write, NULL);
+        free(mod_data);
         if (!write && (t || p)) runtime_fail("embedded NS2 code was not patched at build time (export-ios)");
         fprintf(stderr, "[totk] exclusive loads with acquire: %u in the code, %u in the rewriter's patch area (TOTK_EXCL_ACQUIRE=0: as shipped)\n", t, p);
     } else fprintf(stderr, "[totk] exclusive loads as shipped (TOTK_EXCL_ACQUIRE=0)\n");

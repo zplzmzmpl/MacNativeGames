@@ -1,26 +1,8 @@
 #!/usr/bin/env python3
-"""Replace a player's RomFS mod folder for one game version with a mod's romfs/, and write its manifest.
+"""Apply a RomFS mod to Ocarina of Time's mods folder.
 
-The app loads a RomFS mod while it plays, from
-~/Library/Application Support/MacNativeGames/TOTK/mods/<version> (runtime/romfs.c through TOTK_ROMFS_MODS). A build with
---mod merges the mod's code patches; this module puts the data half there, and only when the build was asked to:
-build_app.py --install-mod-romfs says that folder may be replaced. Nothing here runs for a build that leaves the flag out.
-
-The replacement is built first, in a folder next to the player's (<folder>.new): the mod's romfs/ is copied there and
-scripts/make_mod_manifest.py writes the manifest there against the app the build just made, so the paths the app replaces
-itself are left out (the heap table included: the 2K overlay carries the mod's heap sizes). Only then is the player's
-folder moved aside and the new one renamed into place, so the folder holds either what it held before or the complete new
-copy - never a half-copied one. What the folder held is kept, not deleted: it stays next to it as
-<folder>.backup-<date>-<time> (another mod, files copied by hand), and the build names that folder; the game never loads
-it. The build says what it is about to do before it starts.
-
-Two checks run before anything of the player's is touched: make_mod_manifest.py --check on the mod folder itself (a
-misspelt path stops the build there), and a look at what that manifest would hold. A mod whose files would all be left
-out - every one identical to the original, or one the app replaces itself - replaces nothing the game loads, so the
-player's folder is left as it is and no manifest is written.
-
-Nothing outside the folder is touched: the move never follows a symlink out of it, a symlinked folder is refused, and the
-folder is the version's own (one game version, one mod set).
+Validate and stage the new manifest beside the active folder before swapping it in.
+Keep an existing nonempty folder as a backup so hand-copied mods can be recovered.
 """
 from collections import namedtuple
 from pathlib import Path
@@ -32,10 +14,8 @@ import time
 
 def mods_folder(version):
     """<data>/mods/<version>: where the launcher points the game for a player's RomFS mods (runtime/romfs.c,
-    TOTK_ROMFS_MODS). <data> is the game's own folder (app/launcher.m, GAME_FOLDER): BotW for Breath of the Wild's
-    versions, TOTK for the others."""
-    game = 'BotW' if version.startswith('botw') else 'TOTK'
-    return Path.home() / 'Library/Application Support/MacNativeGames' / game / 'mods' / version
+    TOTK_ROMFS_MODS). <data> is the game's own folder (app/launcher.m, GAME_FOLDER): OcarinaOfTime."""
+    return Path.home() / 'Library/Application Support/MacNativeGames/OcarinaOfTime/mods' / version
 
 
 class InstallError(RuntimeError):
@@ -124,7 +104,7 @@ def install(mod, version, app, py, tree, *, say=print):
         say(f'{mod.name}/romfs holds no files, so {folder} is left as it is')
         return None
     if folder.is_symlink():
-        raise InstallError(f'{folder} is a symlink; replace it with a real folder before --install-mod-romfs writes there')
+        raise InstallError(f'{folder} is a symlink; use a regular directory before applying mods')
     found = _manifest(py, tree, source, app, version, check=True)     # the mod folder itself: nothing is written there
     if not _would_hold(found):
         say(f'{mod.name}/romfs would replace or add no file the game loads (every file is the original, or one the app '
@@ -162,7 +142,7 @@ def install(mod, version, app, py, tree, *, say=print):
                 backup.rmdir()             # it held nothing: no backup to keep
         else:
             staged.rename(folder)
-        say(f'{folder}: replaced by {mod.name}/romfs and its manifest.tsv (--install-mod-romfs)'
+        say(f'{folder}: replaced by {mod.name}/romfs and its manifest.tsv'
             + (f'; what it held before is kept in {kept}' if kept else ''))
     except InstallError:
         raise

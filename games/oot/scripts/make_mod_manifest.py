@@ -1,31 +1,9 @@
 #!/usr/bin/env python3
-"""Write the manifest.tsv of a player's RomFS mod (runtime/romfs.c loads it from TOTK_ROMFS_MODS, which the launcher sets to
-~/Library/Application Support/MacNativeGames/TOTK/mods/<version>, or .../BotW/mods/botw160 or botw190 for Breath of the Wild).
+"""Generate the manifest for a RomFS mod for Ocarina of Time (version oot, update v131072).
 
-The mod folder holds the replacement files under their RomFS paths (for example Sound/Resource/Stream/Dm_OP_0001.bwav).
-A path the app replaces itself (its romfs-patches and the 2K romfs-patches-out overlays) is left out with a line
-saying so: both overlays cannot be loaded, and for the heap table the line says whether the app's 2K overlay already
-carries the mod's heap sizes (build_app.py chains them with --mod). --exclude leaves out further paths; Windows and macOS
-droppings (desktop.ini, Thumbs.db, .DS_Store) are skipped.
-Each line of the manifest names a path, the replacement's size and SHA-256 and the original's SHA-256; the game checks
-all of them at start, so a mod made for another game version stops the start instead of loading. A file the RomFS lacks
-is added (its original's SHA-256 is "-"), unless a RomFS path differs from it only in case: that is a misspelt
-replacement (paths are case-sensitive), so nothing is written. The originals come
-from the RomFS the app was built with: the app's Contents/Resources/totk/extracted/<version>/romfs (romfs.bin and
-runtime-index.bin), or a build work folder's extracted/<version>/romfs.
-
-A mod file the build's own RomFS overlay also replaces (extracted/<version>/romfs-patches, scripts/make_romfs_patches.py)
-would stop the start, since two overlays may not replace one file. Translations replace the UI archive
-Common.Product.<n>.Nin_NX_NVN.blarc.zs for its textures with words, and the build moves the quick-menu capture keys in
-the same archive (issue #73). So the build's edit is applied to the mod's archive with the same checks as
-make_romfs_patches.py: the mod must not have changed the members the build patches, and the result must hold exactly
-the build's patched members. The merged archive takes the mod file's place (the mod's own file is kept next to it as
-<name>.mod-original, and used again on the next run), and its line names the SHA-256 of the build's patched file as the
-original: runtime/romfs.c then lets it replace the build's overlay. Any other collision still stops the start. --check
-writes nothing, so it reports what it would merge and leaves the merging to the run that writes.
-
-usage: make_mod_manifest.py <mod folder> (--app <Tears of the Kingdom.app | Breath of the Wild.app> | --romfs <folder>) [--version v143 | botw190]
-                              [--exclude <RomFS path or glob>]... [--check]
+The game reads the manifest at startup. Each entry records the path, size and SHA-256 of the
+replacement plus the SHA-256 of the original, or "-" for a new file. Case mismatches are errors.
+Files identical to the original and paths supplied by the app's overlay are skipped.
 """
 import argparse
 from collections import namedtuple
@@ -35,8 +13,8 @@ from pathlib import Path
 import struct
 import sys
 
-VERSIONS = ('v0', 'v121', 'v143')
-APP_VERSIONS = VERSIONS + ('botw160', 'botw190')   # the folders an app's RomFS can sit in (VERSIONS: Tears of the Kingdom only)
+VERSIONS = ()                 # versions whose UI archive the build edits (Tears of the Kingdom's): none here
+APP_VERSIONS = ('oot',)       # the folder an Ocarina of Time app's RomFS sits in (extracted/oot/romfs)
 CHUNK = 8 << 20
 # Windows/macOS droppings that mod managers (TKMM, Ryujinx output folders) leave in a RomFS tree: never a game file.
 JUNK = {'desktop.ini', 'thumbs.db', '.ds_store'}
@@ -45,8 +23,8 @@ KEPT = '.mod-original'   # the mod's own copy of a file merged with the build's 
 IMAGE_DIR = None   # the folder of romfs.bin when it is not beside the index: --romfs-data, or an app built with --mac-game-data library
 
 
-def image_file(romfs):
-    return (IMAGE_DIR or romfs)/'romfs.bin'
+def image_file(romfs, image_dir=None):
+    return (image_dir or IMAGE_DIR or romfs)/'romfs.bin'
 
 
 def app_image_dir(app, version):
@@ -60,7 +38,7 @@ def app_image_dir(app, version):
         info = {}
     chosen = subprocess.run(['defaults', 'read', info['CFBundleIdentifier'], f'MNGGameDataFolder.{version}'], capture_output=True,
                             text=True).stdout.strip() if info.get('CFBundleIdentifier') else ''
-    game = 'BotW' if version.startswith('botw') else 'TOTK'
+    game = 'OcarinaOfTime'
     folders = [Path(f) for f in (chosen, info.get('MNGGameDataFolder')) if f]
     folders.append(Path.home()/f'Library/Application Support/MacNativeGames/{game}/GameData')
     places = [place for folder in folders for place in (folder/version, folder)]
@@ -176,7 +154,7 @@ def heapdef_carried(mod_file, app_file):
     return not extra or (len(extra) == len(TWO_K) and len(set(extra.values())) == 1 and next(iter(extra.values())) > 0)
 
 
-def manifest(mod, romfs, excludes=(), app_replaced=None, merged=None):
+def manifest(mod, romfs, excludes=(), app_replaced=None, merged=None, *, image_dir=None):
     """The manifest lines for every file in the mod folder; files equal to their original are left out, anything matching
     an --exclude pattern is left out, and so is a path the app replaces itself (app_replaced: path -> the app's file).
     `merged` maps a path merged with the build's own patch to the SHA-256 of the build's file, which its line names as the
@@ -187,7 +165,7 @@ def manifest(mod, romfs, excludes=(), app_replaced=None, merged=None):
     app_replaced = app_replaced or {}
     merged = merged or {}
     lines, same, added, misspelt, excluded, taken = [], [], [], [], [], {}
-    with image_file(romfs).open('rb') as image:
+    with image_file(romfs, image_dir).open('rb') as image:
         for file in sorted(p for p in mod.rglob('*') if p.is_file()):
             name = file.relative_to(mod).as_posix()
             if name == 'manifest.tsv' or name.endswith(KEPT) or any(part.startswith('.') for part in file.relative_to(mod).parts):
@@ -292,7 +270,7 @@ def merge_build_patch(mod, name, romfs, index, folder, build_sha):
     except ImportError:
         raise ValueError(f'{name}: merging it with the build\'s patch needs Python 3.14 (compression.zstd)') from None
     from make_romfs_patches import MEMBERS, common_archive, patch_capture, sarc_members
-    if name not in {common_archive(v) for v in VERSIONS}:
+    if not VERSIONS or name not in {common_archive(v) for v in VERSIONS}:   # Ocarina of Time: the build's own overlay is the
         raise ValueError(f'{name}: the build patches this file too, and only the UI archive Common.Product.<n> can be merged; '
                          'leave it out of the mod')
     build_raw = (folder/name).read_bytes()
@@ -341,7 +319,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('mod', type=Path, help='the mod folder, files under their RomFS paths')
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument('--app', type=Path, help='the built Tears of the Kingdom.app or Breath of the Wild.app')
+    source.add_argument('--app', type=Path, help='the built Ocarina of Time.app')
     source.add_argument('--romfs', type=Path, help='a folder holding romfs.bin and runtime-index.bin')
     parser.add_argument('--romfs-data', type=Path, help='the folder holding romfs.bin when it is not beside the index (an app '
                         'built with --mac-game-data library: <data>/GameData/<version>; with --app that folder is the default)')
@@ -357,7 +335,7 @@ def main():
     romfs = args.romfs
     if args.app:
         if not version:
-            parser.error('name the game version with --version (or name the mod folder v0, v121, v143, botw160 or botw190)')
+            parser.error('name the game version with --version oot (or name the mod folder oot)')
         romfs = args.app/f'Contents/Resources/totk/extracted/{version}/romfs'
     global IMAGE_DIR
     IMAGE_DIR = args.romfs_data

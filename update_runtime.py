@@ -592,7 +592,7 @@ def oot_update_blocker(folder, app=None, remake=False):
     spec = importlib.util.spec_from_file_location('oot_build_plan', build_app.REPO / 'games/oot/build.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake)
+    return module.update_blocker(folder, module.shader_mode(app) if app is not None else 'full', remake=remake, app=app)
 
 
 def oot_inputs_current(info):

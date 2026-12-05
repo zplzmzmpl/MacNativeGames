@@ -252,6 +252,7 @@ class ShaderMode(unittest.TestCase):
         (tree / 'extracted/oot/romfs').mkdir(parents=True)
         (tree / 'extracted/oot/romfs/index.json').write_text('{}')
         (tree / 'rewritten/oot').mkdir(parents=True)
+        (tree / 'rewritten/oot/main.patched.bin').touch()
         with mock.patch.object(self.build, 'sha', return_value='x'), \
                 mock.patch.object(self.build.json, 'loads', return_value={'rewritten_sha256': {'main.patched.bin': 'x'}}):
             self.assertEqual(self.build.update_blocker(work, 'title'), '')

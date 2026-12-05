@@ -159,6 +159,12 @@ class TranslatorInstall(unittest.TestCase):
         (self.tree / 'extracted/oot/romfs/index.json').write_text('{}')
         (self.work / 'build').mkdir(parents=True)
         (self.work / 'build/oot-native').write_bytes(b'runtime')
+        main = self.tree / 'rewritten/oot/main.patched.bin'
+        main.parent.mkdir(parents=True)
+        main.write_bytes(b'retail rewrite')
+        expected = self.game / 'assets/expected-v131072.json'
+        expected.parent.mkdir(parents=True, exist_ok=True)
+        expected.write_text(json.dumps({'rewritten_sha256': {main.name: self.build.sha(main)}}))
         calls = []
         steps, package = self.ordered(calls)
         with mock.patch.object(self.build, 'app_running', return_value=False), \
