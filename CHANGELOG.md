@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-05 · 《时之笛》上游同步和本机版 Launcher 1.1.21
+
+- **模组。** 《时之笛》卡片新增「模组」页，支持应用 RomFS 模组。v131072 的 ExeFS 代码补丁在完整打包时合入。启用或停用代码模组后，重新导入原始游戏文件即可发起完整打包。极速更新、快速更新和补全着色器保留上次打包的补丁。合入的补丁范围会与运行时的游戏补丁做冲突检查。 [上游改动](https://github.com/ly05010419/MacNativeGames/commit/d70cf8f2fc69536bbef220f8d27ed993d63404ce) · [Issue #13](https://github.com/zplzmzmpl/MacNativeGames/issues/13)
+- **同步范围。** 保留本 fork 的 macOS Launcher 界面和打包入口。《旷野之息》高帧率快捷选择黑帧的修复只在该游戏的编译分支生效，本次跳过该提交。 [上游改动](https://github.com/ly05010419/MacNativeGames/commit/bb18838e1010858780fb5ba19cce581ac1609ea4) · [Issue #12](https://github.com/zplzmzmpl/MacNativeGames/issues/12)
+- **本机验证。** `make check` 的 1,077 项 Python 测试中，1,060 项通过、16 项跳过，欧洲葡萄牙语用例为预期失败。14 项 C 检查和 28 项 Mod 专项测试通过。使用已安装的 v131072 游戏数据，在隔离库中验证了 RomFS 模组的应用和撤销。原版 `main` 的重写哈希保持一致，包含合成补丁的 `main` 通过结构检查，写入的两个数据字原样保留。游戏内模组效果待实测。 [回归测试步骤](README.md#运行回归测试)
+- **本机安装。** 从 `615fc83a` 构建并安装 Launcher 1.1.21，已确认新版窗口打开。应用签名、内置源码与离线包的 SHA-256 均通过校验。Launcher 和两个内置《时之笛》程序均为 arm64，最低支持 macOS 26.0。 [内置源码提交](https://github.com/zplzmzmpl/MacNativeGames/commit/615fc83ad3c87068416a74ef802cf6c074194d5f)
+
 ## 2026-12-04 · 《时之笛》桌面版上游同步和本机版 Launcher 1.1.20
 
 - **存档同步。** 按游戏用户记录同步目录的真实路径。切换到空目录后，首次存档从第 1 代上传。切换到已有存档的目录时，先读取该目录的存档并备份本地档；远程副本不完整时继续保留本地档。旧版状态沿用首次启动时所选的目录，并保留原有代次、哈希和冲突标记。 [上游修复](https://github.com/ly05010419/MacNativeGames/commit/a384ccc85e085272bbdda89db9296f93d679aa3e) · [Issue #10](https://github.com/zplzmzmpl/MacNativeGames/issues/10)
