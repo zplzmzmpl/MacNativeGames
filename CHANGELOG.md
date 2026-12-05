@@ -1,5 +1,14 @@
 # 更新记录
 
+## 2026-12-05 · 《时之笛》图形修复和本机版 Launcher 1.1.22
+
+- **纹理表。** 全量验证时，已释放的纹理编号仍优先跟随共享存储中布局相同的有效纹理。找不到有效纹理时留空，避免反复创建临时纹理并触发下一次全量验证。可用 `flag dead_dummy 0` 恢复原有行为，或用 `OOT_SER_BUMP_SITES=1` 定位频繁更新纹理序号的调用。 [上游纹理表修复](https://github.com/ly05010419/MacNativeGames/commit/11c3cdb8043eb00fb45e49d29436760cfaae24c9)
+- **虚拟内存池。** 描述符验证和网格批处理只对涉及独立地址映射的缓冲区采用保守路径，虚拟地址和物理地址两侧均计入。对于游戏的 4 KiB 对齐内存，在虚拟池尚未交出地址且首次请求覆盖整池时，可直接共享同一地址。已有引用、部分映射和后续更换共享存储均有检查。 [上游别名范围](https://github.com/ly05010419/MacNativeGames/commit/d70ca5ba8f729916cc75c75786cfe8fe919f7883) · [上游整池映射](https://github.com/ly05010419/MacNativeGames/commit/aa86ba89cb0afafeaa5d304699966ece95e6b36c)
+- **地形写回。** 修复重建纹理时过早释放 Metal 纹理包装对象的问题。原版 1.1.21 能复现崩溃，修复后读回最新的 GPU 渲染结果，并保留后写入的 CPU 数据。 [修复提交](https://github.com/zplzmzmpl/MacNativeGames/commit/9ee4835339594545a7f443cbc96105c91f819fe3)
+- **暂缓范围。** 「模型选择」、选中后即时换模，以及该模组依赖的 ExeFS 段扩展暂缓。上游即时换模依赖本 fork 已移除的 VR 客体调用钩子，移植后还需验证换模和退出暂停的路径。 [Issue #14](https://github.com/zplzmzmpl/MacNativeGames/issues/14)
+- **本机验证。** `make check` 的 1,078 项 Python 测试中，1,061 项通过、16 项跳过，欧洲葡萄牙语用例为预期失败。14 项 C 检查通过。Apple M5 上开启 Metal API 校验，虚拟池、描述符验证、网格批处理、地形写回、缓冲区别名复制和纹理槽位探针全部通过。虚拟池的 512 MiB 文件后备变体也通过。游戏 App 更新和游戏内帧率待实测。 [回归测试步骤](README.md#运行回归测试)
+- **本机安装。** 从 `9ee48353` 构建并替换 Launcher 1.1.22，已确认新版窗口打开。App 签名、内置源码和离线包通过校验，两个内置《时之笛》程序均为 arm64，最低支持 macOS 26.0。 [内置源码提交](https://github.com/zplzmzmpl/MacNativeGames/commit/9ee4835339594545a7f443cbc96105c91f819fe3)
+
 ## 2026-12-05 · 《时之笛》上游同步和本机版 Launcher 1.1.21
 
 - **游戏卡片。** 更新游戏或补全着色器完成后，留在 Launcher，等玩家点击「启动游戏」。完成提示只显示更新或打包结果。
