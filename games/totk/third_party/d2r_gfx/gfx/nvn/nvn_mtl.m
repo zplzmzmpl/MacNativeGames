@@ -6098,18 +6098,18 @@ static void *tex_mtl_p(const tex_t *ct) {
         id<MTLTexture> rendered = wb_pending_render(t, &from);
         if (rendered) {
             TILELOG(t, "made again from the pending GPU render of ser=%llu (not the pool bytes)", (unsigned long long)from);
-            pk = [NvPkg new];
-            pk->lo = (uintptr_t)t->mem;
-            pk->hi = pk->lo + t->L.size;
-            BOTW_PKG_WB_SEEN(pk)
-            pk->tex = rendered;
-            pk->stamp = pk->seen = nvn_dirty_now();
-            pk->csub = g_sub_serial;
+            NvPkg *package = [NvPkg new];
+            package->lo = (uintptr_t)t->mem;
+            package->hi = package->lo + t->L.size;
+            BOTW_PKG_WB_SEEN(package)
+            package->tex = rendered;
+            package->stamp = package->seen = nvn_dirty_now();
+            package->csub = g_sub_serial;
             // A pending write-back can still own the texture, so keep it out of the recycle path.
-            pk->owned = 1;
-            serial_put(t->serial, pk);
+            package->owned = 1;
+            serial_put(t->serial, package);
             if (serial_is_dead(t->serial)) dead_put_note(t);
-            return (__bridge void *)pk->tex;
+            return (__bridge void *)package->tex;
         }
         TILELOG(t, "first upload from the pool bytes");
         NvPkg *npk = [NvPkg new]; pk = npk;

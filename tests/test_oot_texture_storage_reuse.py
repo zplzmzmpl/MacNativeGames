@@ -30,7 +30,8 @@ class StorageReuse(unittest.TestCase):
         first = source.index('TILELOG(t, "first upload from the pool bytes")')
         adopt = source.index('wb_pending_render(t, ')
         self.assertLess(adopt, first, 'the pending rendering is looked for before the upload from the pool bytes')
-        self.assertIn('pk->owned = 1', source[adopt:first])
+        self.assertIn('NvPkg *package = [NvPkg new];', source[adopt:first])
+        self.assertIn('package->owned = 1', source[adopt:first])
 
     def test_whole_tables_skip_stale_textures_after_checking_live_storage(self):
         source = (GFX / 'nvn_mtl.m').read_text(errors='replace')
