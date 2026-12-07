@@ -64,12 +64,33 @@ class Estimator:
         self.order = {n: i for i, (n, _) in enumerate(last or [])}
         self.total = sum(s for _, s in last or [])
         self.fraction = 0.0
+        self.counter_step = None
+        self.counter = None
+        self.counter_start = 0.0
+
+    def _counter_elapsed(self, current, since, count):
+        """A step can report several batches, each with its own rate."""
+        if current != self.counter_step:
+            self.counter_step = current
+            self.counter = None
+            self.counter_start = 0.0
+        if count is None:
+            return since
+        done, total = count
+        if self.counter is not None:
+            previous_time, previous_done, previous_total = self.counter
+            if since < previous_time:
+                self.counter_start = 0.0
+            elif total != previous_total or done < previous_done:
+                self.counter_start = previous_time
+        self.counter = since, done, total
+        return since - self.counter_start
 
     def update(self, current, since, stage, count=None):
         """current: the running step's name (or None), since: seconds it has run, stage: build_app.py's stage (1-4),
         count: the step's (done, total) counter or None -> (fraction 0..1, seconds left or None, measured: whether the
         fraction comes from this Mac's record, the running step's seconds left or None)."""
-        step_left = counted_left(since, count)
+        step_left = counted_left(self._counter_elapsed(current, since, count), count)
         if self.last and current in self.order:
             i = self.order[current]
             expected = self.last[i][1]

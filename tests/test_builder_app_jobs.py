@@ -56,6 +56,29 @@ class StayAwake(unittest.TestCase):
 
 
 class History(unittest.TestCase):
+    def test_pipeline_estimate_uses_the_second_batch_rate(self):
+        step = 'compute-pipelines'
+        e = history.Estimator([(step, 370.0), ('package', 15.0)])
+        e.update(step, 320, 3, (4096, 4131))
+        e.update(step, 325, 3, (4131, 4131))
+        _, left, _, step_left = e.update(step, 337, 3, (5120, 30051))
+        self.assertAlmostEqual(step_left, 12 * (30051 - 5120) / 5120)
+        self.assertAlmostEqual(left, step_left + 15)
+        self.assertAlmostEqual(e.update(step, 345, 3, (10000, 30051))[3], 20 * (30051 - 10000) / 10000)
+
+    def test_pipeline_counter_can_restart_with_the_same_total(self):
+        e = history.Estimator(None)
+        e.update('compute-pipelines', 100, 3, (1000, 1000))
+        self.assertIsNone(e.update('compute-pipelines', 102, 3, (100, 1000))[3])
+        self.assertAlmostEqual(e.update('compute-pipelines', 110, 3, (500, 1000))[3], 10)
+
+    def test_counter_baseline_does_not_leak_between_steps(self):
+        e = history.Estimator(None)
+        e.update('compute-pipelines', 100, 3, (1000, 1000))
+        self.assertAlmostEqual(e.update('package', 10, 4, (5, 10))[3], 10)
+        e.update('sign', 6, 4)
+        self.assertAlmostEqual(e.update('package', 20, 4, (5, 10))[3], 20)
+
     def test_measured_fraction_and_skipped_steps(self):
         e = history.Estimator([('a', 10.0), ('b', 30.0), ('c', 60.0)])
         self.assertEqual(e.update('a', 5, 1)[:2], (0.05, 95.0))
