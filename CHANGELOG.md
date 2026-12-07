@@ -1,5 +1,15 @@
 # 更新记录
 
+## 2026-12-07 · 《时之笛》上游同步和本机版 Launcher 1.1.23
+
+- **着色器清单。** 新增 4 个着色器变体、156 条计算管线、61 条渲染管线、4 条 Tile 读取管线和 8 条网格管线。保留原有条目，清单通过去重和绑定状态检查，已导出标题与游戏的预热清单。 [上游清单](https://github.com/ly05010419/MacNativeGames/commit/bef2769081edbba959c3862988392894710c9dde)
+- **线程调度。** 抢占信号一经处理，就允许再次通知核心持有者。退出系统调用前检查是否应让出虚拟核心，物理别名映射操作期间释放虚拟核心，供其他线程运行。 [上游调度修复](https://github.com/ly05010419/MacNativeGames/commit/243a20f4a5510fd4449229539aa2170b1e02e195)
+- **图形。** 地形法线贴图在 GPU 完成且最近两帧无重绘后写回，供游戏搬移纹理时读取。写回保留更新的 CPU 数据，等待仍在渲染的同址替代纹理。连续读写同一深度附件的绘制可共享一张快照，屏障、清除或通道切换后重新取样。可用 `flag dsnap_reuse 0` 关闭复用。 [上游地形写回](https://github.com/ly05010419/MacNativeGames/commit/4848e09d9206b96ac1dc03624173e9debab778e2) · [上游深度快照](https://github.com/ly05010419/MacNativeGames/commit/668ba63ad4cd8ee69f89b2af4ea551cd69b9fe51)
+- **输入和负载显示。** 部分 Switch 模式手柄的摇杆或体感读数异常时可使用 HID 报告。确认原生摇杆读数有误后，HID 报告超时会释放对应轴。macOS 未标明支持状态的第三方蓝牙手柄可按设备 ID 配置直读。帧率详细信息支持 S、P、E 三档 CPU 核心。 [HID 直读配置](docs/controls.zh-CN.md) · [上游手柄修复](https://github.com/ly05010419/MacNativeGames/commit/b4a7467e0eaaa295d0eb563a16f308824202d750) · [上游负载显示](https://github.com/ly05010419/MacNativeGames/commit/cbdb54f77b4ca0c419e6b2d3f6c7b2fbcd31d1cf)
+- **同步范围。** 合入 Issue 所列五项和两项供《时之笛》使用的共享改动。其他游戏的功能和多游戏 Launcher 改动跳过。上游 Launcher 的模组页断言已由本 fork 的模组测试覆盖。 [Issue #15](https://github.com/zplzmzmpl/MacNativeGames/issues/15) · [上游比较](https://github.com/ly05010419/MacNativeGames/compare/aa86ba89cb0afafeaa5d304699966ece95e6b36c...047265f4d8dbedd6c58315e551ff0a181c64514b)
+- **本机验证。** `make check` 的 1,080 项 Python 测试中，1,063 项通过、16 项跳过，欧洲葡萄牙语用例为预期失败。14 项 C 检查通过。抢占、手柄路由和深度快照规则专项通过，HUD 探针通过 731 项检查。启用 Metal API 校验后，地形写回、深度与模板清除、深度输出、绘制屏障和纹理槽位探针通过。游戏 App 更新、实机游玩和实体手柄仍待验证。 [回归测试步骤](README.md#运行回归测试)
+- **本机安装。** 从 `459e3a34` 构建并替换 Launcher 1.1.23，已确认新版窗口打开。App 签名、内置源码和离线包通过校验，Launcher 和两个内置《时之笛》程序均为 arm64，最低支持 macOS 26.0。 [内置源码提交](https://github.com/zplzmzmpl/MacNativeGames/commit/459e3a34844f55f33f904935f3c9a0ffd09e1182)
+
 ## 2026-12-05 · 《时之笛》图形修复和本机版 Launcher 1.1.22
 
 - **纹理表。** 全量验证时，已释放的纹理编号仍优先跟随共享存储中布局相同的有效纹理。找不到有效纹理时留空，避免反复创建临时纹理并触发下一次全量验证。可用 `flag dead_dummy 0` 恢复原有行为，或用 `OOT_SER_BUMP_SITES=1` 定位频繁更新纹理序号的调用。 [上游纹理表修复](https://github.com/ly05010419/MacNativeGames/commit/11c3cdb8043eb00fb45e49d29436760cfaae24c9)
