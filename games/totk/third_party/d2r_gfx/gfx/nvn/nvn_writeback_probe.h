@@ -1,4 +1,19 @@
 #ifdef GAME_OOT
+static void wb_probe_render_tile(const tex_t *tile, id<MTLTexture> target, MTLClearColor color) {
+    mtl_sub_begin();
+    op_hdr end = {OP_END, 8};
+    mtl_exec((const uint8_t *)&end);
+    MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
+    pass.colorAttachments[0].texture = target;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pass.colorAttachments[0].clearColor = color;
+    pass.renderTargetWidth = pass.renderTargetHeight = tile->d.width;
+    enc_r_end(enc_r_begin(pass));
+    wb_note(tile);
+    mtl_sub_commit();
+}
+
 static int wb_probe_recreated_terrain(void) {
     tex_t tile = {.serial = 0xffffff80, .d = {.target = 1, .format = NVN_FORMAT_RG8, .flags = NVN_TEXTURE_FLAGS_MINIMAL_LAYOUT, .width = 260, .height = 260,
         .depth = 1, .levels = 9, .swizzle_r = 2, .swizzle_g = 3, .swizzle_b = 4, .swizzle_a = 5}};
@@ -16,6 +31,7 @@ static int wb_probe_recreated_terrain(void) {
 
     id<MTLTexture> latest = nil;
     uint64_t before = nvn_dirty_now();
+    uint64_t frame = atomic_load(&g_cur_frame);
     for (unsigned i = 0; i < 2; i++) {
         tex_t render = tile;
         render.serial += i;
@@ -25,18 +41,13 @@ static int wb_probe_recreated_terrain(void) {
         if (!latest) MDIE("terrain recreation probe texture");
         res_add(latest);
         serial_put(render.serial, latest);
-        mtl_sub_begin();
-        op_hdr end = {OP_END, 8}; mtl_exec((const uint8_t *)&end);
-        MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
-        pass.colorAttachments[0].texture = latest;
-        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(i ? 1 : 0, i ? 0 : 1, 0, 1);
-        pass.renderTargetWidth = pass.renderTargetHeight = tile.d.width;
-        enc_r_end(enc_r_begin(pass));
-        wb_note(&render);
-        mtl_sub_commit();
+        atomic_store(&g_cur_frame, frame + 2 * i);
+        wb_probe_render_tile(&render, latest, MTLClearColorMake(i ? 1 : 0, i ? 0 : 1, 0, 1));
     }
+    mtl_finish();
+    mtl_wb_fence_done();
+    if (g_wb.n != 2 || memory[0] || memory[1]) MDIE("terrain write-back published a superseded rendering");
+    atomic_store(&g_cur_frame, frame);
     if (nvn_dirty_now() != before) MDIE("terrain recreation probe needs two renders at the same CPU stamp");
     mtl_tex_release(&tile);
     if (!serial_is_dead(tile.serial)) MDIE("terrain recreation probe dropped the texture slot");
@@ -67,6 +78,32 @@ static int wb_probe_recreated_terrain(void) {
     memory[0] = 0;
     mtl_wb_storage_reused(memory, tile.L.size);
     if (g_wb.n || memory[0] != 255 || memory[1] != 0) MDIE("terrain recreation wrote the older render back to memory");
+
+    tex_t rerender = tile;
+    rerender.serial++;
+    dm_guest_write_prepare(memory, tile.L.size);
+    memset(memory, 0, tile.L.size);
+    wb_probe_render_tile(&rerender, latest, MTLClearColorMake(0, 1, 0, 1));
+    mtl_finish();
+    atomic_store(&g_cur_frame, frame + 1);
+    mtl_wb_fence_done();
+    if (g_wb.n != 1 || memory[1]) MDIE("terrain target written back before two quiet frames");
+    wb_probe_render_tile(&rerender, latest, MTLClearColorMake(0, 1, 0, 1));
+    mtl_finish();
+    atomic_store(&g_cur_frame, frame + 2);
+    mtl_wb_fence_done();
+    if (g_wb.n != 1 || memory[1]) MDIE("terrain rerender did not reset the quiet window");
+    atomic_store(&g_cur_frame, frame + 3);
+    mtl_wb_fence_done();
+    if (g_wb.n || memory[1] != 255) MDIE("quiet terrain target did not reach guest memory");
+    wb_probe_render_tile(&rerender, latest, MTLClearColorMake(1, 0, 0, 1));
+    mtl_finish();
+    dm_guest_write_prepare(memory, 1);
+    memory[0] = 42;
+    atomic_store(&g_cur_frame, frame + 5);
+    mtl_wb_fence_done();
+    if (g_wb.n || memory[0] != 42 || memory[1] != 255) MDIE("quiet terrain write-back lost a CPU update");
+    atomic_store(&g_cur_frame, frame);
     mtl_reg_tex(1, NULL, NULL);
     serial_del(tile.serial + 1);
     nvn_dirty_remove_range(memory);
@@ -74,7 +111,7 @@ static int wb_probe_recreated_terrain(void) {
     res_remove(pixel);
     mtl_finish();
     munmap(memory, span);
-    return 8;
+    return 13;
 }
 #endif
 

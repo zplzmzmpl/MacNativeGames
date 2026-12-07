@@ -1,12 +1,12 @@
-/* Some Switch-compatible controllers send live 12-bit stick reports while
-   GameController leaves the left stick at zero. Use raw input only after a
-   sustained discrepancy, and abandon it as soon as native input works. */
+/* A persistent mismatch can indicate broken native axes, as with the Betop Kunpeng 20 Elite.
+   Keep fresh raw input for that device because a broken native reading can occasionally agree. */
 #pragma once
 #include <math.h>
 #include <stdint.h>
 
 typedef struct {
     int x, y, valid, active;
+    int opposed, confirmed;   /* native pointed away during this discrepancy; kept raw from then on */
     uint64_t at, zeroSince;
 } SwitchLeftFallback;
 
@@ -23,15 +23,25 @@ static inline float switch_left_axis(int raw) {
 static inline int switch_left_get(SwitchLeftFallback *s, float nativeX, float nativeY,
                                   uint64_t now, float *x, float *y) {
     if (!s->valid || now < s->at || now - s->at > 250000000ULL) {
-        s->active = 0; s->zeroSince = 0; return 0;
-    }
-    if (fabsf(nativeX) > 0.0001f || fabsf(nativeY) > 0.0001f) {
-        s->active = 0; s->zeroSince = 0; return 0;
+        s->active = 0; s->zeroSince = 0; s->opposed = 0; return 0;
     }
     *x = switch_left_axis(s->x); *y = switch_left_axis(s->y);
+    if (s->confirmed) { s->active = 1; return 1; }
+    float rawLen = hypotf(*x, *y), nativeLen = hypotf(nativeX, nativeY);
+    int nativeZero = fabsf(nativeX) <= 0.0001f && fabsf(nativeY) <= 0.0001f;
+    int opposed = !nativeZero && rawLen >= 0.5f &&
+                  (nativeLen < 0.15f ||   /* shrunk to almost nothing */
+                   nativeX * *x + nativeY * *y < 0.5f * nativeLen * rawLen);
+    if (!nativeZero && !opposed) {
+        s->active = 0; s->zeroSince = 0; s->opposed = 0; return 0;
+    }
     if (fmaxf(fabsf(*x), fabsf(*y)) > 0.5f) {
         if (!s->zeroSince) s->zeroSince = now;
-        if (now - s->zeroSince >= 200000000ULL) s->active = 1;
-    } else s->zeroSince = 0;
+        if (opposed) s->opposed = 1;
+        if (now - s->zeroSince >= 200000000ULL) {
+            s->active = 1;
+            if (s->opposed) s->confirmed = 1;
+        }
+    } else { s->zeroSince = 0; s->opposed = 0; }
     return s->active;
 }

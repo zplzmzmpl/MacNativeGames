@@ -4019,7 +4019,7 @@ static void pkg_owned_locked(uint64_t k) {
    so the result outlives a temporary texture object finalized before the submission runs); an invalidate over its
    memory waits for the GPU and writes every level back in the NVN layout, unless the CPU has written the memory since
    the rendering (then the CPU's bytes are newer). Runtime switch: TOTK_INPUT_FILE "flag writeback 0|1" (default 1). */
-typedef struct { tex_t t; uint64_t stamp, render_order; void *obj; uint8_t *snap; uint32_t snap_n; BOTW_WB_ENT_FIELDS } wb_ent;   // snap: the texture's own bytes when the rendering was noted (small targets only)
+typedef struct { tex_t t; uint64_t stamp, render_order, frame; void *obj; uint8_t *snap; uint32_t snap_n; BOTW_WB_ENT_FIELDS } wb_ent;
 static nvn_hmap g_wb = {.klen = 8};   // serial -> wb_ent * (g_smu): rendered since the last write-back
 static uint64_t g_wb_render_order;    // g_smu: rendering order even when the CPU dirty stamp stays the same
 static _Atomic int g_wb_on = 1;
@@ -4061,9 +4061,8 @@ static void function_cache_set(int on);   // below, with function_cache_on
 /* Tears of the Kingdom 1.4.3's "4K, MetalFX to 5K" picture preset (game_patches_v143.c, PR #2240): set as a flag by
    that runtime, read by output_upscale; 0 in every other game, which never sets it. */
 static _Atomic int g_mfx_5k_output;
-/* A/B control for skipping snapshots on read-only stencil-test draws. */
-static _Atomic int g_dsnap_skip_ro = 1;
-static _Atomic unsigned long long g_dsnap_ro_skips;
+static _Atomic int g_dsnap_skip_ro = 1, g_dsnap_reuse = 1;
+static _Atomic unsigned long long g_dsnap_ro_skips, g_dsnap_copies, g_dsnap_reuses;
 static int present_hold_flag(const char *name, int v);
 void dm_gfx_set_flag(const char *name, int v) {
     if (!strcmp(name, "dsnap_skip_ro")) {
@@ -4073,6 +4072,13 @@ void dm_gfx_set_flag(const char *name, int v) {
         return;
     }
     if (!strcmp(name, "mfx_5k_output")) { atomic_store(&g_mfx_5k_output, v != 0); return; }
+    if (!strcmp(name, "dsnap_reuse")) {
+        atomic_store_explicit(&g_dsnap_reuse, v != 0, memory_order_relaxed);
+        MLOG("[dsnap] reuse same-pass snapshot=%d (copies=%llu, reuses=%llu)", v != 0,
+             atomic_load_explicit(&g_dsnap_copies, memory_order_relaxed),
+             atomic_load_explicit(&g_dsnap_reuses, memory_order_relaxed));
+        return;
+    }
     if (!strcmp(name,"heap_reuse")) { atomic_store(&g_rt_heap_on,v!=0); retire_idle_kick(); MLOG("[heap-reuse] enabled=%d",v!=0); return; }
     if (!strcmp(name,"record_compact")) { extern void nvn_record_compact_set(int) __attribute__((weak_import)); if(nvn_record_compact_set)nvn_record_compact_set(v); MLOG("[record-compact] enabled=%d",v!=0); return; }
     if (!strcmp(name,"buffer_reuse")) { buffer_reuse_set(v); buffer_reuse_report(); return; }
@@ -4275,7 +4281,7 @@ static void wb_note(const tex_t *t) {
     BOTW_TINY_NOTE(t, o)
     /* CPU writes after this rendering show up in nvn_dirty_since. TOTK (#90): the stamp comes first; a write that faults while
        the pages are being protected then counts as after it (taken after, it covered that page, writable from then on). */
-    uint64_t stamp = nvn_dirty_now(), k = t->serial;
+    uint64_t stamp = nvn_dirty_now(), k = t->serial, frame = atomic_load(&g_cur_frame);
     nvn_dirty_protect(t->mem, t->L.size);
     pthread_mutex_lock(&g_smu);
     wb_ent *e = nvn_hm_get(&g_wb, &k);
@@ -4287,6 +4293,7 @@ static void wb_note(const tex_t *t) {
     }
     e->t = *t;
     e->stamp = stamp;
+    e->frame = frame;
     e->render_order = ++g_wb_render_order;
     wb_snap(e);
     BOTW_WB_NOTED(e, k)
@@ -4496,13 +4503,10 @@ static void wb_drop_all(void) {
     }
     pthread_mutex_unlock(&g_smu);
 }
-/* TOTK: the cut reaction of grass is decided from a 128x128 RGBA8 target that the grass pass renders every frame into a
-   pool the CPU reads without an invalidate, flush or copy. On hardware the bytes are in the pool once the frame's fence
-   has passed; here they stayed in the Metal texture, and every swing was decided from the zeros the pool held (no blades,
-   no insects, grass not cut -- upstream issue #49). Render targets up to 64 KiB whose rendering has completed are written
-   back after the game's fence waits (nvnSyncWait / nvnQueueFinish); wb_write_list still keeps newer CPU writes.
-   TOTK_WB_FENCE_SMALL=0 restores the invalidate-only behaviour. Breath of the Wild: off unless TOTK_WB_FENCE_SMALL=1. */
-enum { WB_FENCE_SMALL_MAX = 64 * 1024 };
+/* Some CPU readers never invalidate the pool. Small completed targets are written back after fence waits. OoT's
+   terrain defragmenter copies baked normal maps with memcpy, so include larger snapshotted targets after two frames
+   without a new render. The delay keeps per-frame targets off the read-back path. */
+enum { WB_FENCE_SMALL_MAX = 64 * 1024, WB_FENCE_QUIET_FRAMES = 2 };
 static int wb_fence_small_on(void) {
     int v = atomic_load(&g_wb_fence_small);
 #ifdef GAME_BOTW   /* not measured on Breath of the Wild, whose small targets go through the staged write-back: opt-in there (after PR #562) */
@@ -4512,14 +4516,37 @@ static int wb_fence_small_on(void) {
 #endif
     return v;
 }
+static int wb_fence_ready(const wb_ent *e, uint64_t done, uint64_t frame) {
+    if (e->fence > done) return 0;
+    if (e->t.L.size <= WB_FENCE_SMALL_MAX) return 1;
+#ifdef GAME_OOT
+    return e->snap && frame >= e->frame && frame - e->frame >= WB_FENCE_QUIET_FRAMES;
+#else
+    (void)frame;
+    return 0;
+#endif
+}
+static int wb_fence_newer_pending(const wb_ent *e, uint64_t done, uint64_t frame) {
+    uintptr_t lo = (uintptr_t)e->t.mem, hi = lo + e->t.L.size;
+    for (uint32_t i = 0; i < g_wb.cap; i++) {
+        const wb_ent *other = g_wb.vals[i];
+        if (!other || other->render_order <= e->render_order) continue;
+        uintptr_t at = (uintptr_t)other->t.mem;
+        if (at < hi && at + other->t.L.size > lo && !wb_fence_ready(other, done, frame)) return 1;
+    }
+    return 0;
+}
 void mtl_wb_fence_done(void) {
     if (!atomic_load(&g_wb_on) || !wb_fence_small_on()) return;
     uint64_t done = __atomic_load_n(&g_done, __ATOMIC_ACQUIRE);   // every fence at or below this has completed
+    uint64_t cur_frame = atomic_load(&g_cur_frame);
     pthread_mutex_lock(&g_smu);
     wb_ent *list[512]; int nl = 0;
     for (uint32_t i = 0; i < g_wb.cap && nl < 512; i++) {
         wb_ent *e = g_wb.vals ? g_wb.vals[i] : NULL;
-        if (!e || e->t.L.size > WB_FENCE_SMALL_MAX || e->fence > done) continue;
+        if (!e || !wb_fence_ready(e, done, cur_frame)) continue;
+        // Leave the older rendering available for invalidation while its replacement is pending.
+        if (e->t.L.size > WB_FENCE_SMALL_MAX && wb_fence_newer_pending(e, done, cur_frame)) continue;
         uint64_t k = e->t.serial; nvn_hm_del(&g_wb, &k); list[nl++] = e; i = (uint32_t)-1;   // deletion shifts entries: rescan
     }
     pthread_mutex_unlock(&g_smu);
@@ -6893,6 +6920,7 @@ static int g_csnap_tid;                      // texture id whose slots read the 
 static uint64_t g_csnap_ser, g_csnap_rid, g_csnap_copies; static void *g_csnap_tex;   // its serial; the copy
 static void csnap_clear(void) { if (g_csnap_tid) { g_csnap_tid = 0; g_csnap_ser = 0; args_dirty_all(); } }
 #endif
+static void dsnap_clear(void);
 static void rp_end_from(const char *rp_file, int rp_line) { if (g_enc) {
     PD("Z %llu pass_end draws=%llu at=%s:%d", g_stat_pass, (unsigned long long)(g_stat_draw - g_pass_draw0), strrchr(rp_file, '/') ? strrchr(rp_file, '/') + 1 : rp_file, rp_line);   // passdump: the call site that ended this pass
     ghost_flush();
@@ -6906,6 +6934,7 @@ static void rp_end_from(const char *rp_file, int rp_line) { if (g_enc) {
 #if !defined(GAME_BOTW) && !defined(GAME_NS2)   /* TOTK: the colour snapshot (csnap) */
     csnap_clear();   // nothing between two passes reads the copy
 #endif
+    dsnap_clear();
     hdr_shadow_store();
     /* Diagnostic: inspect each full-size HDR render target immediately after its
        producer pass, on the same Metal 4 queue and before later passes reuse it. */
@@ -9287,7 +9316,6 @@ static inline MTLTextureType treg_view_type(int tid, __unsafe_unretained id<MTLT
    (tex_fast / tex_fast_rid). TOTK_DEPTH_SNAP=0: the attachment is read directly, as before. */
 static uint64_t g_dsnap_ser;                 // serial of the depth attachment the current draw reads through the copy (0 = none)
 static void *g_dsnap_tex; static uint64_t g_dsnap_rid;   // the copy bound for this draw
-static uint64_t g_dsnap_copies;
 static inline __attribute__((always_inline)) int dsnap_hit(int tid) {   // caller holds g_rmu
     return g_dsnap_ser && tid > 0 && tid < g_ntreg && g_treg[tid].ok && g_treg[tid].t.serial == g_dsnap_ser;
 }
@@ -15820,7 +15848,8 @@ static int dsnap_prepare(const tex_t *d) {
     id<MTL4ComputeCommandEncoder> b = blit();
     enc_b_copy_texture(b, src, 0, 0, MTLOriginMake(0, 0, 0), MTLSizeMake(src.width, src.height, 1), snap, 0, 0, MTLOriginMake(0, 0, 0));
     g_dsnap_tex = (__bridge void *)snap; g_dsnap_rid = snap.gpuResourceID._impl; g_dsnap_ser = d->serial; args_dirty_all();
-    if (!g_dsnap_copies++) MLOG("[totk] same-pass depth sampling: a draw writes depth and samples its pass's depth attachment; it reads a copy (first: pass %llu, %lux%lu)", g_stat_pass, (unsigned long)src.width, (unsigned long)src.height);
+    if (!atomic_fetch_add_explicit(&g_dsnap_copies, 1, memory_order_relaxed))
+        MLOG("[totk] same-pass depth sampling: a draw writes depth and samples its pass's depth attachment; it reads a copy (first: pass %llu, %lux%lu)", g_stat_pass, (unsigned long)src.width, (unsigned long)src.height);
     PD("M %llu 绘制一边写深度一边采样本通道的深度附件：改读拷贝（ser=%llu）", g_stat_pass, (unsigned long long)d->serial);
     return 1;
 }
@@ -16404,6 +16433,7 @@ static void defer_fallback(void) {
 #if !defined(GAME_BOTW) && !defined(GAME_NS2)   /* TOTK: the colour snapshot (csnap) */
     csnap_clear();
 #endif
+    dsnap_clear();
     typeof(S) save; memcpy(&save, &S, sizeof S); p_set_rt rt = R.rt; g_defer_replaying = 1;
     for (int gi, after = 0; (gi = defer_next(0, after)) >= 0;) { defer_t *d = &g_defer_slots[gi]; after = d->born; g_defer_cur = d; R.rt = d->p_rt; R.has_rt = 1; memcpy(R.clear_c, d->clear_c, 8); memcpy(R.cc, d->cc, sizeof R.cc);
         R.clear_d = d->clear_d; R.clear_s = d->clear_s; R.cd = d->cd; R.cs = d->cs;
@@ -17296,6 +17326,7 @@ static void clear_ds_core(id<MTL4RenderCommandEncoder> en, const uint32_t cfmt[8
 }
 static void clear_ds_quad(const p_clear_ds *c) {
     mtk_split_before_draw(MTK_DRAW_PLAIN);
+    dsnap_clear();
     gpu_path_on("TOTK_GPU_MIDCLEAR", "mid-pass / masked / scissored depth-stencil clear");
     if (g_enc && ((c->depth_mask && !g_pass.hd) || (c->stencil_mask && !g_pass.hs))) rp_end();
     id<MTL4RenderCommandEncoder> en = rp_begin(); if (!en) return;
@@ -18280,6 +18311,7 @@ static void oot_bar_native(uint32_t bits) {
     if(i<32) g_oot_bar_hist[i].count++; else g_oot_bar_hist_overflow++;
     PD("I %llu barrier bits=%#x submit=%llu",g_stat_pass,bits,(unsigned long long)g_sub_serial);
     if (!bits) return;
+    dsnap_clear();   // game barrier orders later depth reads after earlier depth writes
     dsp_note_game_barrier();   // the next compute dispatch is ordered after everything before it (nvn_dispatch_order.h)
     if (g_oot_bar_probe_negative != 1) { g_oot_bar_pending = 1; g_oot_bar_pending_bits |= bits; }   // ~0u (unknown) stays unknown
     if (g_oot_bar_mode && g_enc) {
@@ -18487,8 +18519,25 @@ static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
     uint64_t att_rs[ATT_READS_MAX]; int att_n = att_store_on() ? draw_att_reads(pr, att_rs) : 0;
     int ds_reads_att = dsnap_on() && att_n && R.has_rt && R.rt.depth && has_ser(att_rs, att_n, R.rt.depth->serial);
     int skip_ro = ds_reads_att && atomic_load_explicit(&g_dsnap_skip_ro, memory_order_relaxed);
+    const tex_t *ds_tex = NULL;
     if (ds_reads_att && dsnap_draw_writes(skip_ro)) {
-        if (!dsnap_prepare(R.rt.depth)) dsnap_clear();
+        const tex_t *depth = R.rt.depth;
+        // Without a guest barrier, consecutive readers may use the same pre-pass depth.
+        if (g_enc && g_dsnap_ser == depth->serial && atomic_load_explicit(&g_dsnap_reuse, memory_order_relaxed)) {
+            atomic_fetch_add_explicit(&g_dsnap_reuses, 1, memory_order_relaxed);
+            PD("M %llu same-pass depth snapshot reused (ser=%llu)", g_stat_pass, (unsigned long long)depth->serial);
+            ds_tex = depth;
+        } else if (dsnap_prepare(depth)) {
+            ds_tex = depth;
+        } else {
+            dsnap_clear();
+        }
+        if (ds_tex) {
+            int direct_reads = 0;
+            for (int i = 0; i < att_n; i++)
+                if (att_rs[i] != ds_tex->serial) att_rs[direct_reads++] = att_rs[i];
+            att_n = direct_reads;
+        }
     } else {
         if (skip_ro && S.ds.st) {
             unsigned long long skips = atomic_fetch_add_explicit(&g_dsnap_ro_skips, 1, memory_order_relaxed) + 1;
@@ -18517,6 +18566,7 @@ static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
         long x0 = R.sc.x < 0 ? 0 : R.sc.x, y0 = R.sc.y < 0 ? 0 : R.sc.y, x1 = (long)R.sc.x + R.sc.w, y1 = (long)R.sc.y + R.sc.h;
         if (x1 > (long)tw0) x1 = tw0; if (y1 > (long)th0) y1 = th0;
         if (x1 <= x0 || y1 <= y0) {
+            if (!g_enc) dsnap_clear();
             g_draw_skip[6]++; return; }
     }
 
@@ -18528,13 +18578,13 @@ static void draw_inner(const p_draw *dw, const p_draw_idx *di) {
     if (!g_enc && tbdr_on()) hoist_try();   // 先把夹在本通道与其续用之间的纯清除通道提前做掉（rp_begin_ex 之前，不占本通道） | First hoist and execute the pure-clear render passes sandwiched between this render pass and its continuation (before rp_begin_ex, not occupying this render pass)
     // 推迟判定在 hoist_try 之后：被提前的纯清除通道在前瞻里跳过，P 的同目标续段才认得出来
     // The deferral decision comes after hoist_try: hoisted pure-clear render passes are skipped in the lookahead, and only then can P's same-target continuation segment be recognized
-    if (!g_enc && (tbdr_on() || defer_chain_on()) && !defer_has_in_p() && !g_defer_replaying && !g_fz.active && !g_fz_checking && g_exec_next) { defer_try(dw, di); if (g_defer_cur->active && g_defer_cur->in_p) { g_draw_skip[7]++; return; } }
+    if (!g_enc && (tbdr_on() || defer_chain_on()) && !defer_has_in_p() && !g_defer_replaying && !g_fz.active && !g_fz_checking && g_exec_next) { defer_try(dw, di); if (g_defer_cur->active && g_defer_cur->in_p) { dsnap_clear(); g_draw_skip[7]++; return; } }
     if (!g_enc && tbdr_on() && !g_fz_checking) fuse_try();   // 可读 tile 通道合并缺省开；结构 / 本像素证明不成立仍退回普通通道，CHECK 重画时不重入 | Readable tile render pass merge is on by default; when the structure / same-pixel proof does not hold it still falls back to a normal render pass, and it is not re-entered during the CHECK redraw
 frz_plain:;
     int need = g_enc || !tbdr_on() ? 3 : pass_ds_need(), mode = defer_q_draw ? 0 : need == 0 ? 2 : need == 2 ? 3 : need == 1 ? 4 : 0;   // 2 都不挂 3 只挂模板 4 只挂深度 | 2 attach neither, 3 attach stencil only, 4 attach depth only
     int skip_d = mode != 0;
     if (!g_enc && !g_cg.replaying && cg_on()) {   // TOTK: cube-face-set pass groups (nvn_cube_group.h)
-        if (cg_take(pr, dw, di)) return;
+        if (cg_take(pr, dw, di)) { dsnap_clear(); return; }
         if (g_cg.ng) cg_flush();   // every other draw runs after the pending groups (order, and reads of their cubes)
     }
     if (!g_enc) { g_fd_dw = dw; g_fd_di = di; }
@@ -18543,6 +18593,8 @@ frz_plain:;
     if (!g_mfx.scene_done && g_mfx.canvas && R.rt.n > 0 && R.rt.color[0] && R.rt.color[0]->serial == g_mfx.canvas && pr && pr->sh[0] && MFX_UI_DRAW(pr) && mfx_enabled())
         mfx_snapshot_scene();   // TOTK_MFX: first UI draw into the canvas: copy the finished scene first
     if (!g_uw_ui && uw_on_canvas() && pr && pr->sh[0] && UW_UI_BEGINS(pr)) g_uw_ui = 1; BOTW_MFX_NO_UI_SCENE()   // key 4: the UI begins | BOTW key 2 (every draw, not part of the if): a frame without UI takes the canvas as its scene
+    // A pass split for another attachment or layout invalidates the first snapshot.
+    if (ds_tex && g_dsnap_ser != ds_tex->serial && !dsnap_prepare(ds_tex)) dsnap_clear();
     /* TOTK: unretained: g_enc holds the encoder (the encode-stage sentinel when streamed) until rp_end, and every path below
        that ends the pass returns without touching en again; as a strong local it was a retain + release on every draw.
        defer_replay draws whole replayed draws, which may end the pass: en_keep holds the encoder over it as before. */
@@ -18550,7 +18602,7 @@ frz_plain:;
     __unsafe_unretained id<MTLRenderCommandEncoder> en = g_enc ? g_enc : rp_begin_ex(mode);
     NS_VALID_UNTIL_END_OF_SCOPE id en_keep = nil;
     g_fd_dw = NULL; g_fd_di = NULL;
-    if (!en) { g_draw_skip[8]++; return; }
+    if (!en) { dsnap_clear(); g_draw_skip[8]++; return; }
     if (g_pass.mfx || g_mfx.role) {   // TOTK_MFX: every draw into the canvas after the scene copy goes to the UI layer too
         int r = 0;
         if (g_pass.mfx) {
@@ -18564,7 +18616,15 @@ frz_plain:;
         if (r != g_mfx.role) { g_mfx.role = r; g_pso_dirty = 1; }
     }
     if (g_mfx.want_cam) mfx_take_camera();
-    if (defer_q_draw) { en_keep = en; defer_replay(); }
+    if (defer_q_draw) {
+        en_keep = en;
+        defer_replay();
+        if (ds_tex && g_dsnap_ser != ds_tex->serial) {
+            if (!dsnap_prepare(ds_tex)) dsnap_clear();
+            en = g_enc ? g_enc : rp_begin_ex(0);
+            if (!en) { dsnap_clear(); g_draw_skip[8]++; return; }
+        }
+    }
     if (skip_d) { g_stat_ds_omit++; if (mode == 3) g_stat_s_only++; else if (mode == 4) g_stat_d_only++; }
     // 管线只依赖（程序, 通道目标, 混合 / 颜色 / 写掩码 / 多重采样状态, 顶点布局）：这些没变就沿用上次的
     // The pipeline depends only on (program, render pass targets, blend / color / write mask / multisample state, vertex layout): if these did not change, reuse the previous one
@@ -18821,7 +18881,10 @@ frz_plain:;
     rr_snap(dw,di);
 #endif
     udc_note_draw(pr);
-    if (!att_n) for (int i = 0; i < g_nsd; i++) if (g_sd[i].wrote) g_sd_plain |= 1u << i;   // att_unstored_read: draws of a sampling run do not count
+    // A later direct depth reader must store writes even when this draw sampled the snapshot.
+    for (int i = 0; i < g_nsd; i++)
+        if (g_sd[i].wrote && (!att_n || (ds_tex && g_sd[i].ser == ds_tex->serial)))
+            g_sd_plain |= 1u << i;
     // 0 个图元的绘制（游戏会发 count=0）不画任何像素，跳过编码；Metal 规定计数必须非零，校验层否则当场中止（营地 / 野外 / 战斗页实测）
     // A draw with 0 primitives (the game does send count=0) draws no pixels, so skip encoding; Metal requires the count to be non-zero, otherwise the validation layer aborts on the spot (measured on the camp / wilderness / combat pages)
     if (g_mtk.on) { mtk_encode((id<MTL4RenderCommandEncoder>)en); }
@@ -19100,6 +19163,7 @@ static void dispatch(const p_dispatch *dp) {
        hle_nvn.c "entries that would silently drop GPU work"). */
     if (!dp->indirect && (!dp->x || !dp->y || !dp->z)) return;
     zskip_clear();
+    dsnap_clear();
     void *indirect_buffer = NULL; uint64_t indirect_offset = 0, indirect_gpu = 0;
     if (dp->indirect) {
         upd_guard(dp->indirect, dp->indirect + 12);
