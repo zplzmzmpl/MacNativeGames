@@ -5,6 +5,7 @@ archive in Contents/Resources and in 9.6 s without it, each seal check took 10.9
 installed, identical bundle in. Now the archive is a signed bundle of its own (pipeline_bundle), signed again only when an
 archive file changed, and an unchanged helper bundle goes into the new App as its signature alone (place_helper), the
 installed one being moved in (build_app.keep_game_data), as update_runtime.py does for Tears of the Kingdom."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -233,7 +234,8 @@ class VerifiedPipelineReuse(unittest.TestCase):
         self.installed = bundle(self.out / 'Contents/Helpers/Pipelines-oot.bundle', b'archive')
         self.archive = self.installed / 'Contents/Resources/pipelines/pipelines-a.metalarchive'
         self.host = dict(arch='arch', gpu='Apple GPU', os='macOS build', schema=6, registry_id=1)
-        self.shader = dict(chain='chain', seed_manifest_sha256='seed', libraries_manifest_sha256='libs')
+        self.shader = dict(chain='chain', seed_manifest_sha256='seed', libraries_manifest_sha256='raw libs',
+                           libraries_package_sha256='packaged libs')
         with mock.patch.object(self.game, 'pipeline_host_identity', return_value=self.host):
             inputs = self.game.pipeline_inputs(self.work, self.tree, self.game.read_warm_lists(self.lists), self.shader, 'shared')
         inputs['pipeline_proofs'] = {path.name: self.game.sha(path) for path in self.proofs}
@@ -260,6 +262,32 @@ class VerifiedPipelineReuse(unittest.TestCase):
         reviewer.assert_not_called()
         signer.assert_not_called()
 
+    def test_build_script_provenance_does_not_invalidate_a_pipeline_receipt(self):
+        self.shader['libraries_manifest_sha256'] = 'updated raw libs'
+        with mock.patch.object(self.game, 'compute_pipeline_archive') as reviewer:
+            self.assertTrue(self.prepare().keep_installed)
+        reviewer.assert_not_called()
+
+    def test_legacy_pipeline_receipt_migrates_using_its_old_library_manifest(self):
+        manifest = self.game.shader_bundle_path(self.tree, '') / 'Contents/Resources/shader-libs/libraries-manifest.json'
+        manifest.parent.mkdir(parents=True)
+        libraries = {'files': {'test.metallib': 'digest'}, 'preparation_sha256': 'old script'}
+        manifest.write_text(json.dumps(libraries))
+        digest = self.game.sha(manifest)
+        libraries.pop('preparation_sha256')
+        self.shader['libraries_package_sha256'] = hashlib.sha256(
+            self.game.packaged_libraries_manifest(libraries)).hexdigest()
+        receipt = build_app.read_json_dict(self.receipt)
+        receipt['inputs']['libraries_sha256'] = digest
+        build_app.write_json_atomic(self.receipt, receipt)
+        with mock.patch.object(self.game, 'compute_pipeline_archive') as reviewer:
+            result = self.prepare()
+        reviewer.assert_not_called()
+        self.assertTrue(result.keep_installed)
+        self.assertEqual(result.record['inputs']['libraries_sha256'], self.shader['libraries_package_sha256'])
+        manifest.write_text(json.dumps(libraries))
+        self.assert_rechecks()
+
     def test_changes_to_host_runtime_shader_and_resolved_list_trigger_recheck(self):
         for name, value in (('arch', 'other'), ('gpu', 'other GPU'), ('os', 'other build'), ('schema', 7), ('registry_id', 2)):
             with self.subTest(field=name), mock.patch.dict(self.host, {name: value}):
@@ -270,7 +298,7 @@ class VerifiedPipelineReuse(unittest.TestCase):
                 path.write_bytes(previous + b'changed')
                 self.assert_rechecks()
                 path.write_bytes(previous)
-        for name in ('seed_manifest_sha256', 'libraries_manifest_sha256'):
+        for name in ('seed_manifest_sha256', 'libraries_package_sha256'):
             with self.subTest(manifest=name), mock.patch.dict(self.shader, {name: 'changed'}):
                 self.assert_rechecks()
 

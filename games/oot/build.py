@@ -267,6 +267,12 @@ def listed_shader_file(tree, shared):
     print(f'Metal libraries: {len(keys)} shaders the list uses (OOT_SHADER_SUBSET=listed; unset compiles every one)',flush=True)
     return str(path)
 
+def packaged_libraries_manifest(manifest):
+    """The stable manifest shipped with the library images. The compiler script hash is work-folder provenance."""
+    payload={key:value for key,value in manifest.items() if key!='preparation_sha256'}
+    return (json.dumps(payload,sort_keys=True,separators=(',',':'))+'\n').encode()
+
+
 def verify_shader_resources(tree, mode='full'):
     """Check every prepared variant/library and bind both manifests into the normal build record."""
     seed,libraries,_=shader_dirs(tree,mode)
@@ -297,7 +303,9 @@ def verify_shader_resources(tree, mode='full'):
     record=dict(schema=1,chain=chain,nvn_depth_mode=metadata['nvn_depth_mode'],
                 corpus_shaders=metadata['corpus_shaders'],shaders=metadata['shaders'],
                 seed_manifest_sha256=hashlib.sha256(seed_manifest).hexdigest(),
-                libraries_manifest_sha256=hashlib.sha256(libraries_manifest).hexdigest(),compiler=libs['compiler'])
+                libraries_manifest_sha256=hashlib.sha256(libraries_manifest).hexdigest(),
+                libraries_package_sha256=hashlib.sha256(packaged_libraries_manifest(libs)).hexdigest(),
+                compiler=libs['compiler'])
     # record_ns2_device_build already hashes every build/game-data/oot file.
     (tree/'build/game-data/oot/precompiled-shaders.json').write_text(json.dumps(record,indent=2)+'\n')
     return record
@@ -341,34 +349,61 @@ def pool_list(work,tree,mode='full'):
 IMAGE_LAYOUT=1
 IMAGE_PART=1<<30
 
-def write_shader_images(seed,libraries,resources):
+def shader_bundle_path(tree,suffix):
+    return tree/f'build/shader-bundles/ShaderData-oot{suffix}.bundle'
+
+
+def legacy_libraries_match(bundle,manifest_sha,package_sha):
+    """Bind a legacy raw manifest digest to the verified package contents using the previous bundled manifest."""
+    try:
+        data=(bundle/'Contents/Resources/shader-libs/libraries-manifest.json').read_bytes()
+        if hashlib.sha256(data).hexdigest()!=manifest_sha:return False
+        manifest=json.loads(data)
+    except (OSError,ValueError):
+        return False
+    return (isinstance(manifest,dict) and
+            hashlib.sha256(packaged_libraries_manifest(manifest)).hexdigest()==package_sha)
+
+
+def write_shader_images(seed,libraries,resources,*,libraries_package_sha256=None):
     """The seed's and the libraries' shader files into image parts in resources; the rest of the seed copied as files.
     Returns (seed files, libraries) in the images."""
     from games.oot.scripts.seed_image import image_names,write_parts
+    manifest=json.loads((libraries/'libraries-manifest.json').read_bytes())
+    library_record=packaged_libraries_manifest(manifest)
+    if libraries_package_sha256 is not None and hashlib.sha256(library_record).hexdigest()!=libraries_package_sha256:
+        raise ValueError('Metal libraries manifest changed after verification')
+    libs=image_names(manifest['files'])
+    if len(libs)!=len(manifest['files']):raise ValueError('a library name the image does not take: '+str(sorted(set(manifest['files'])-set(libs))[:3]))
     (resources/'shader-seed').mkdir(parents=True,exist_ok=True);(resources/'shader-libs').mkdir(parents=True,exist_ok=True)
     every=[p.name for p in seed.iterdir() if p.is_file()]
     imaged=image_names(every)
     for name in sorted(set(every)-set(imaged)):clone_file(seed/name,resources/'shader-seed'/name)
     write_parts(seed,imaged,resources/'shader-seed',IMAGE_PART)
-    manifest=json.loads((libraries/'libraries-manifest.json').read_text())
-    libs=image_names(manifest['files'])
-    if len(libs)!=len(manifest['files']):raise ValueError('a library name the image does not take: '+str(sorted(set(manifest['files'])-set(libs))[:3]))
     write_parts(libraries,libs,resources/'shader-libs',IMAGE_PART)
-    clone_file(libraries/'libraries-manifest.json',resources/'shader-libs/libraries-manifest.json')
+    (resources/'shader-libs/libraries-manifest.json').write_bytes(library_record)
     return len(imaged),len(libs)
 
 def shader_bundle(tree,record,mode='full'):
     """Seal the large immutable seed once, using the repository's nested-bundle layout."""
     seed,libraries,suffix=shader_dirs(tree,mode)
-    shared=build_helpers();bundle=tree/f'build/shader-bundles/ShaderData-oot{suffix}.bundle'
+    shared=build_helpers();bundle=shader_bundle_path(tree,suffix)
     stamp=bundle.with_name(bundle.name+'.json')
-    want={**{k:record[k]for k in ('seed_manifest_sha256','libraries_manifest_sha256')},'layout':IMAGE_LAYOUT}
-    if (bundle/'Contents/_CodeSignature/CodeResources').is_file() and stamp.exists() and json.loads(stamp.read_text())==want:
-        return bundle
+    want={**{k:record[k]for k in ('seed_manifest_sha256','libraries_package_sha256')},'layout':IMAGE_LAYOUT}
+    if (bundle/'Contents/_CodeSignature/CodeResources').is_file():
+        have=shared.read_json_dict(stamp)
+        if have==want:return bundle
+        old_sha=have.get('libraries_manifest_sha256')
+        if (old_sha and 'libraries_package_sha256' not in have and
+                all(have.get(k)==want[k] for k in ('seed_manifest_sha256','layout')) and
+                legacy_libraries_match(bundle,old_sha,want['libraries_package_sha256']) and shared.app_seal_valid(bundle)):
+            shared.write_json_atomic(stamp,want)
+            return bundle
     temporary=bundle.with_name(bundle.name+'.partial-'+str(os.getpid()))
     if temporary.exists():raise ValueError('unfinished shader bundle: '+str(temporary))
     resources=temporary/'Contents/Resources'
-    t0=time.time();nseed,nlibs=write_shader_images(seed,libraries,resources)
+    t0=time.time()
+    nseed,nlibs=write_shader_images(seed,libraries,resources,libraries_package_sha256=want['libraries_package_sha256'])
     print(f'   shader data: {nseed} seed files and {nlibs} libraries written as image parts ({time.time()-t0:.0f} s)',flush=True)
     (temporary/'Contents/Info.plist').write_bytes(plistlib.dumps(dict(
         CFBundleIdentifier='org.macnativegames.oot.shaders.oot',CFBundleName='Startup shaders',
@@ -377,7 +412,7 @@ def shader_bundle(tree,record,mode='full'):
     subprocess.run(['codesign','--verify','--strict',temporary],check=True)
     old=bundle.with_name(bundle.name+'.previous-'+str(time.time_ns()))
     if bundle.exists():bundle.rename(old)
-    temporary.rename(bundle);stamp.write_text(json.dumps(want)+'\n')
+    temporary.rename(bundle);shared.write_json_atomic(stamp,want)
     return bundle
 
 # The App's pipeline archive as a signed bundle of its own and the helper bundles placed by signature: build_app.py's
@@ -557,7 +592,7 @@ def pipeline_inputs(work,tree,warm,shader_record,list_sha):
         'runtime_sha256':sha(runtime),
         'chain':shader_record['chain'],
         'seed_sha256':shader_record['seed_manifest_sha256'],
-        'libraries_sha256':shader_record['libraries_manifest_sha256'],
+        'libraries_sha256':shader_record['libraries_package_sha256'],
         'shared_list_sha256':list_sha,
         'lists_sha256':{p.name:hashlib.sha256(data).hexdigest() for p,data in warm.items()},
         'compute_planner_sha256':sha(GAME/'scripts/prepare_compute_pipelines.py'),
@@ -592,7 +627,16 @@ def prepare_pipeline_package(work,tree,out,lists,mode,shader_record,list_sha,c1,
     installed_id=prior.get('installed_identity') if prior.get('app')==str(out.resolve()) else None
     installed_intact=bool(installed_id and shared.pipeline_bundle_identity(installed)==installed_id)
     manifest_sha=prior.get('manifest_sha256')
-    if inputs['host'] and prior.get('inputs')==inputs and manifest_sha and manifest_sha==file_sha(manifest):
+    prior_inputs=prior.get('inputs')
+    same_inputs=False
+    if inputs['host'] and isinstance(prior_inputs,dict):
+        library_sha=inputs['libraries_sha256']
+        previous_sha=prior_inputs.get('libraries_sha256')
+        same_inputs=(previous_sha and {**prior_inputs,'libraries_sha256':library_sha}==inputs and
+                     (previous_sha in (library_sha,shader_record['libraries_manifest_sha256']) or
+                      legacy_libraries_match(shader_bundle_path(tree,suffix),previous_sha,library_sha)))
+    if same_inputs and manifest_sha and manifest_sha==file_sha(manifest):
+        prior={**prior,'inputs':inputs}
         if installed_intact:
             print('   pipeline archive: reusing the verified installed bundle',flush=True)
             return PreparedPipelines(installed,manifest,True,receipt,prior)

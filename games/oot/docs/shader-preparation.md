@@ -27,7 +27,7 @@ NVN2 BNSH 的 task/mesh 指针位于 program 的 slots 7/8。提取器读取这�
 
 离线入口的退出码不能单独证明完整：还要从二进制 corpus 重新计数和计算键，检查每个默认变体和已记录绑定变体、反射链及入口，任何缺项都停止发布。Metal 库按 MSL 的 SHA-256 命名，编译器版本与精确数学选项记录在 `libraries-manifest.json`，已有库复用前核对哈希。打包再次核对种子和对应库，并将两个清单的哈希写入 `build/game-data/oot/precompiled-shaders.json`，纳入原有完整构建记录。
 
-着色器资源包按上述两个清单的哈希复用签名，避免更新运行时时重新签名十多万个文件。复用哈希校验结果时，检查设备号、inode、大小、mtime 和 ctime；同大小、恢复 mtime 的内容修改也必须重新核验。`test_shader_package.py` 覆盖该失效路径、不同 RomFS 或翻译器、未完成库集合和真实的嵌套代码签名。
+着色器资源包和管线包使用种子清单及归一化后的 Metal 库清单判断能否复用。编库脚本哈希 `preparation_sha256` 保留在工作目录的清单中供构建追溯。库文件的名字和摘要、来源映射及编译选项仍影响复用判定。复用文件摘要前会检查设备号、inode、大小、mtime 和 ctime。同大小且恢复了 mtime 的内容修改也会重新核验。
 
 两个真实 compute 着色器（键前缀 `1f78730053fe`、`e172bd7ec218`，来源 `agl_technique_pfx.sharcb`）的结构化 MSL 有 257 层花括号，超过 Apple Metal 编译器默认的 256 层解析限制。只有编译器明确报告这个错误时，构建才以 `-fbracket-depth=1024` 重试，原 MSL 和数学选项保持不变；清单的 `parser_depths` 记录这些库。其他失败仍停止打包，已核验的成功库可供重试复用。
 

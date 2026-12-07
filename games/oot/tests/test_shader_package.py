@@ -97,6 +97,64 @@ class PackageTests(unittest.TestCase):
             package.verify_shader_resources(self.tree)
 
     @unittest.skipUnless(os.uname().sysname=='Darwin','macOS code signing')
+    def test_shader_bundle_reuses_images_after_a_script_change_and_repackages_changed_bytes(self):
+        manifest=self.libs/'libraries-manifest.json'
+        self.library_metadata['preparation_sha256']='first script'
+        manifest.write_text(json.dumps(self.library_metadata))
+        first=package.verify_shader_resources(self.tree)
+        bundle=package.shader_bundle(self.tree,first)
+        signature=bundle/'Contents/_CodeSignature/CodeResources'
+        identity=signature.stat().st_ino
+        bundled=bundle/'Contents/Resources/shader-libs/libraries-manifest.json'
+        self.assertNotIn('preparation_sha256',json.loads(bundled.read_bytes()))
+        self.assertEqual(package.sha(bundled),first['libraries_package_sha256'])
+
+        self.library_metadata['preparation_sha256']='new script'
+        manifest.write_text(json.dumps(self.library_metadata,sort_keys=True,indent=2))
+        current=package.verify_shader_resources(self.tree)
+        self.assertNotEqual(current['libraries_manifest_sha256'],first['libraries_manifest_sha256'])
+        self.assertEqual(current['libraries_package_sha256'],first['libraries_package_sha256'])
+        with mock.patch.object(package,'write_shader_images',side_effect=AssertionError('unexpected repack')):
+            self.assertEqual(package.shader_bundle(self.tree,current),bundle)
+        self.assertEqual(signature.stat().st_ino,identity)
+
+        self.recorded_library.write_bytes(b'new compiled bytes')
+        self.library_metadata['files'][self.recorded_library.name]=package.sha(self.recorded_library)
+        manifest.write_text(json.dumps(self.library_metadata))
+        changed=package.verify_shader_resources(self.tree)
+        self.assertNotEqual(changed['libraries_package_sha256'],current['libraries_package_sha256'])
+        package.shader_bundle(self.tree,changed)
+        self.assertNotEqual(signature.stat().st_ino,identity)
+        from games.oot.scripts.seed_image import read_part
+        self.assertEqual(read_part(bundled.parent.with_suffix('.img.000'))[self.recorded_library.name],
+                         b'new compiled bytes')
+
+    @unittest.skipUnless(os.uname().sysname=='Darwin','macOS code signing')
+    def test_legacy_shader_bundle_keeps_its_images_and_signature_after_a_script_change(self):
+        source=self.libs/'libraries-manifest.json'
+        self.library_metadata['preparation_sha256']='old script'
+        source.write_text(json.dumps(self.library_metadata))
+        first=package.verify_shader_resources(self.tree)
+        bundle=package.shader_bundle(self.tree,first)
+        embedded=bundle/'Contents/Resources/shader-libs/libraries-manifest.json'
+        embedded.write_bytes(source.read_bytes())
+        subprocess.run(['codesign','--force','--sign','-',bundle],check=True,capture_output=True)
+        stamp=bundle.with_name(bundle.name+'.json')
+        stamp.write_text(json.dumps({key:first[key] for key in ('seed_manifest_sha256','libraries_manifest_sha256')}
+                                    | {'layout':package.IMAGE_LAYOUT}))
+        signature=bundle/'Contents/_CodeSignature/CodeResources'
+        identity=signature.stat().st_ino
+        self.library_metadata['preparation_sha256']='new script'
+        source.write_text(json.dumps(self.library_metadata))
+        current=package.verify_shader_resources(self.tree)
+
+        with mock.patch.object(package,'write_shader_images',side_effect=AssertionError('unexpected repack')):
+            self.assertEqual(package.shader_bundle(self.tree,current),bundle)
+        self.assertEqual(signature.stat().st_ino,identity)
+        self.assertEqual(package.sha(embedded),first['libraries_manifest_sha256'])
+        self.assertEqual(json.loads(stamp.read_bytes())['libraries_package_sha256'],current['libraries_package_sha256'])
+
+    @unittest.skipUnless(os.uname().sysname=='Darwin','macOS code signing')
     def test_nested_bundle_reuses_signature_and_relative_links(self):
         record=package.verify_shader_resources(self.tree)
         bundle=package.shader_bundle(self.tree,record)
