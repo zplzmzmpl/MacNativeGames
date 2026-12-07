@@ -50,6 +50,7 @@ static NSString *par4_own(NSString *base) { return [@"m4:" stringByAppendingStri
    first all-digit part after the key, or 0. PAR4_SMALL or fewer: a small file (the rows kept before the title, packaged
    apart, nvn_pso4_build.h g_par4_compact; this device's own). */
 #define PAR4_SMALL 1024
+static int g_par4_compact;
 static NSUInteger par4_name_count(NSString *name) {
     NSArray<NSString *> *parts = [name componentsSeparatedByString:@"-"];
     NSCharacterSet *notDigit = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
@@ -173,7 +174,7 @@ static id<MTL4Archive> par4_archive_for(id<MTLDevice> dev, NSString *key, int *o
 
 /* A flush period: its compiler captures what it compiles into its serializer. busy: compiles under way in it. */
 @interface Par4Period : NSObject { @public id<MTL4PipelineDataSetSerializer> ser; id<MTL4Compiler> comp; dispatch_group_t busy;
-    NSMutableArray<NSString *> *keys; NSMutableArray *descs; NSUInteger captured; int batch; uint64_t deaths; }   // descs: each key's Metal 4 description (par4_resplit); deaths: g_par4_deaths when it began
+    NSMutableArray<NSString *> *keys; NSMutableArray *descs; NSUInteger entered; int batch; uint64_t deaths; }
 @end
 @implementation Par4Period
 @end
@@ -237,6 +238,10 @@ static Par4Period *par4_new_period(id<MTLDevice> dev) {
     return nil;
 }
 static void par4_release(Par4Period *p) { p->comp = nil; p->ser = nil; p->descs = nil; if (p->batch) par_batch_end(); p->batch = 0; }
+static NSUInteger par4_period_cap(void) {
+    NSUInteger max = par4_period_max();
+    return g_par4_compact ? MIN(max, (NSUInteger)PAR4_SMALL) : max;
+}
 /* The period a compile goes into (its busy group entered), or nil: no capturing (off, or the batch lock is not held). */
 static Par4Period *par4_enter(id<MTLDevice> dev) {
     pthread_mutex_lock(&g_par4_mu);
@@ -246,22 +251,27 @@ static Par4Period *par4_enter(id<MTLDevice> dev) {
         if (!p) { g_par4_capture_off = 1; MLOG("【红】Metal 4 管线存档：这次新编的管线不存"); }
         else g_par4_period = p;
     }
-    if (p) dispatch_group_enter(p->busy);
+    if (p) {
+        dispatch_group_enter(p->busy);
+        // Count in-flight compiles so the title pass always publishes files it can reuse.
+        if (++p->entered >= par4_period_cap()) {
+            g_par4_period = nil;
+            dispatch_async(par4_queue(), ^{ par4_write(p); });
+        }
+    }
     pthread_mutex_unlock(&g_par4_mu);
     return p;
 }
 static void par4_timer_fire(void);
 static void par4_leave(Par4Period *p, NSString *key, id desc4, BOOL captured) {
-    BOOL full = NO, arm = NO;
+    BOOL arm = NO;
     pthread_mutex_lock(&g_par4_mu);
     if (captured) {
         [p->keys addObject:key]; [p->descs addObject:desc4]; g_par4_last_capture = bp_now();
-        if (++p->captured >= par4_period_max() && g_par4_period == p) { g_par4_period = nil; full = YES; }
-        else if (!g_par4_timer) arm = g_par4_timer = 1;
+        if (g_par4_period == p && !g_par4_timer) arm = g_par4_timer = 1;
     }
     pthread_mutex_unlock(&g_par4_mu);
     dispatch_group_leave(p->busy);
-    if (full) dispatch_async(par4_queue(), ^{ par4_write(p); });
     if (arm) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, PAR4_FLUSH_AFTER_S * NSEC_PER_SEC), par4_queue(), ^{ par4_timer_fire(); });
 }
 /* A capture the period's compiler refused (its store full, or the compiler service): the period is written as it is; one
@@ -269,7 +279,7 @@ static void par4_leave(Par4Period *p, NSString *key, id desc4, BOOL captured) {
 static void par4_refused(Par4Period *p) {
     BOOL write = NO;
     pthread_mutex_lock(&g_par4_mu);
-    if (g_par4_period == p) { g_par4_period = nil; write = YES; if (!p->captured) g_par4_capture_off = 1; }
+    if (g_par4_period == p) { g_par4_period = nil; write = YES; if (!p->keys.count) g_par4_capture_off = 1; }
     pthread_mutex_unlock(&g_par4_mu);
     if (write) dispatch_async(par4_queue(), ^{ par4_write(p); });
 }

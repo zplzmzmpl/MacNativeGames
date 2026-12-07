@@ -50,12 +50,22 @@ class CompilerDeath(unittest.TestCase):
 
     def test_every_compile_failure_reports_the_death(self):
         make = body(BUILD, 'static id par4_make(int kind, id desc4, NSString *key)')
-        self.assertIn('int died = par4_err_died(ce);\n        if (died) par4_compiler_died(ce); else par4_refused(p);', make)
-        self.assertIn('else if (!ps) par4_compiler_died(ce);', make)          # a plain compile
-        self.assertIn('if (!ps && ce && p) par4_compiler_died(ce);', make)   # the retry without capture
+        self.assertIn('int died = !ps && par4_err_died(ce);', make)
+        self.assertLess(make.index('if (died) par4_compiler_died(ce);'), make.index('if (p) par4_leave('))
+        self.assertLess(make.index('if (!ps) par4_compiler_died(ce);'), make.index('if (q) par4_leave('))
         self.assertEqual(MTL.count('par4_compiler_died(e ? *e : nil);'), 2)  # pso_new and cs_new_ on the MTLDevice path
         self.assertIn('par4_compiler_died(error?*error:nil);', MESH)         # mesh pipelines (old archive)
         self.assertEqual(len(re.findall(r'gpu_compile_error\(', MTL + MESH)), 3)   # no other compile failure sink
+
+    def test_title_capture_uses_the_same_size_limit_as_archive_lookup(self):
+        cap = body(PSO4, 'static NSUInteger par4_period_cap(void)')
+        lookup = body(BUILD, 'static int par4_in_small_file(')
+        self.assertIn('MIN(max, (NSUInteger)PAR4_SMALL)', cap)
+        self.assertIn('n <= PAR4_SMALL', lookup)
+        enter = body(PSO4, 'static Par4Period *par4_enter(')
+        self.assertLess(enter.index('dispatch_group_enter(p->busy)'), enter.index('++p->entered'))
+        self.assertIn('++p->entered >= par4_period_cap()', enter)
+        self.assertLess(enter.index('par4_write(p)'), enter.index('pthread_mutex_unlock(&g_par4_mu)'))
 
     def test_a_failed_serialization_counts_as_a_death_when_the_service_died(self):
         write = body(PSO4, 'static void par4_write(Par4Period *p) {')

@@ -138,7 +138,6 @@ static void par4_resplit(NSArray<NSString *> *keys, NSArray *descs) {
    GB paged in within the first minute for the App's 89 files), and those rows were in nearly every one, so the title
    waited 8-37 s on a USB drive (played-img-1 / field-img-1). A key already in a small file (PAR4_SMALL pipelines or fewer,
    by the count in its name) is taken from it. User 2026-11-18: "好 这样改吧" (instead of capturing them again during play). */
-static int g_par4_compact;
 static int par4_in_small_file(NSString *key) {
     pthread_mutex_lock(&g_par_mu); NSString *name = g_par_where[key]; pthread_mutex_unlock(&g_par_mu);
     NSUInteger n = name && par4_name(name) ? par4_name_count([name substringFromIndex:3]) : 0;
@@ -181,11 +180,12 @@ static id par4_make(int kind, id desc4, NSString *key) {
        of its pipeline, so a run shows par4_compiler_died / par4_write dropping the period (the pipeline is compiled again below). */
     { static int nth = -1; static _Atomic int seen; if (nth < 0) { const char *t = getenv("TOTK_PSO4_TEST_DEATH"); nth = t ? atoi(t) : 0; }
       if (p && ps && nth > 0 && atomic_fetch_add(&seen, 1) + 1 == nth) { ps = nil; ce = [NSError errorWithDomain:@"AGXMetalTest" code:2 userInfo:@{NSLocalizedDescriptionKey: @"Compiler encountered XPC_ERROR_CONNECTION_INTERRUPTED (TOTK_PSO4_TEST_DEATH)"}]; } }
+    int died = !ps && par4_err_died(ce);
+    if (died) par4_compiler_died(ce);   // a full period's writer can already be waiting
     if (p) par4_leave(p, key, desc4, ps != nil);
     if (claimed) fn4_release(fid);
     if (!ps && p) {   // refused through the capturing compiler: the period is written as it is (dropped when the compiler service died, par4_compiler_died), then once more
-        int died = par4_err_died(ce);
-        if (died) par4_compiler_died(ce); else par4_refused(p);
+        if (!died) par4_refused(p);
         if (atomic_fetch_add(&g_par4_failed, 1) < 4) MLOG("【红】Metal 4 管线存档：捕获时编不了 %s（%s），%s", key.UTF8String, ce.localizedDescription.UTF8String ?: "?", died ? "编译服务重启后捕获进新的一期再编" : "改不捕获再编");
         /* The service died (it restarts on the next request): captured again, into the new period par4_compiler_died left for
            the next capture, so packaging has it (2026-11-20: compiled without capture it was missing from the archive). Refused: once more without capture. */
@@ -194,11 +194,10 @@ static id par4_make(int kind, id desc4, NSString *key) {
         id<MTL4Compiler> again = q ? q->comp : par4_plain(g_dev); ce = nil;
         if (again) ps = kind == PAR_RENDER ? (id)[again newRenderPipelineStateWithDescriptor:desc4 compilerTaskOptions:nil error:&ce]
                                            : (id)[again newComputePipelineStateWithDescriptor:desc4 compilerTaskOptions:nil error:&ce];
+        if (!ps) par4_compiler_died(ce);
         if (q) par4_leave(q, key, desc4, ps != nil);
         if (reclaimed) fn4_release(fid);
     }
-    else if (!ps) par4_compiler_died(ce);   // a plain compile (no key, or no period) the service died under
-    if (!ps && ce && p) par4_compiler_died(ce);   // the retry without capture died too
     if (ps) atomic_fetch_add(&g_par4_built, 1);
     return ps;   // nil: the old path compiles it and reports the error
 }
