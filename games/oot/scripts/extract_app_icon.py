@@ -130,7 +130,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('game', type=Path, nargs='?')
     ap.add_argument('--keys', type=Path)
-    ap.add_argument('--original', type=Path, help='an original icon (title, two colours) for a dump without Control data')
+    source = ap.add_mutually_exclusive_group()
+    source.add_argument('--original', type=Path, help='an original icon (title, two colours) for a dump without Control data')
+    source.add_argument('--cover', type=Path, help='convert a local cover image into an app icon')
     ap.add_argument('--title', default='0100f2c0115b6000')
     ap.add_argument('--output', type=Path, default=Path('build/AppIcon.icns'))
     a = ap.parse_args()
@@ -138,8 +140,12 @@ def main():
         original_icon(a.original, a.output)
         print(a.output)
         return
+    if a.cover:
+        write_icon(a.cover, a.output)
+        print(a.output)
+        return
     if a.game is None or a.keys is None:
-        ap.error('game and --keys are required unless --original is given')
+        ap.error('game and --keys are required unless --original or --cover is given')
     load_container_tools()
     keys = load_keys(a.keys)
     with tempfile.TemporaryDirectory() as t:

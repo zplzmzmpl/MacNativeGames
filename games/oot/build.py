@@ -750,8 +750,8 @@ def _package_app(work,tree,out,game_data_mode,game_data_folder,shared,mode,runti
               CFBundleName='Ocarina of Time',CFBundleDisplayName='Ocarina of Time',CFBundlePackageType='APPL',
               CFBundleShortVersionString='131072',CFBundleVersion='131072',LSMinimumSystemVersion='26.0',
               NSHighResolutionCapable=True,LSSupportsGameMode=True,GCSupportsControllerUserInteraction=True)
-    icon=tree/'build/AppIcon.icns'   # the icon made from assets/app-icon-original.json
-    if icon.is_file():clone_file(icon,res/'AppIcon.icns');info['CFBundleIconFile']='AppIcon'
+    icon=mac_app_icon(out)
+    if icon:clone_file(icon,res/'AppIcon.icns');info['CFBundleIconFile']='AppIcon'
     # The microphone, off unless the settings panel's switch is on (runtime/audio_input.h, app/launcher.m microphone_setting):
     # macOS shows this when it asks; without it the request ends the process
     info['NSMicrophoneUsageDescription']=MICROPHONE_USAGE
@@ -905,7 +905,6 @@ def update_runtime(app,work=None,remake=False,shared=None):
     # The new runtime asks for every translation again: the ones whose request is the same are kept, the others made again
     # (prepare_ns2_seed.py, totk_shader_rt.m seed_verified), and only the libraries whose source changed are compiled.
     shader_steps(work,tree,logs,run,shared=shared,mode=mode)
-    prepare_app_icon(work/'venv/bin/python', tree, run)
     folder=plistlib.loads((app/'Contents/Info.plist').read_bytes()).get('MNGGameDataFolder')
     package_app(work,tree,app,'library' if folder else 'app',folder,shared=shared,mode=mode)
     print(f'updated {app} in {time.monotonic()-start:.0f} s',flush=True)
@@ -939,7 +938,6 @@ def update_shaders(app,listfile,work=None):
         with (logs/(name+'.log')).open('w') as f:subprocess.run([str(x)for x in cmd],cwd=cwd,env=env,stdout=f,stderr=subprocess.STDOUT,check=True)
     install_translator(tree)   # the App's in-game translator is the one the seed is checked against above
     shader_steps(work,tree,logs,run,shared=listfile)   # every shader: a quick App becomes a full one (补全着色器)
-    prepare_app_icon(work/'venv/bin/python', tree, run)
     info=plistlib.loads((app/'Contents/Info.plist').read_bytes())
     folder=info.get('MNGGameDataFolder')
     package_app(work,tree,app,'library' if folder else 'app',folder,shared=listfile,mode='full',
@@ -1006,12 +1004,18 @@ def prepare_fonts(fonts, given=None, make=None):
     return (f'none given: open-source Noto fonts (SIL OFL 1.1) from {made}; '
             'give --shared-fonts with the firmware fonts of a Tears of the Kingdom or Breath of the Wild build to use those')
 
+def mac_app_icon(installed):
+    """Use the Launcher build's converted local cover, or retain an existing icon without rendering it."""
+    cover=GAME.parents[1]/'local-assets/covers/oot.icns'
+    if cover.is_file():return cover
+    previous=installed/'Contents/Resources/AppIcon.icns'
+    return previous if previous.is_file() else None
+
 def prepare_app_icon(py, tree, run):
     icon_spec = GAME / 'assets/app-icon-original.json'
     if not icon_spec.is_file():
         return
     try:
-        # A shader-only update may use a work tree with the previous icon script.
         run([py, GAME/'scripts/extract_app_icon.py', '--original', icon_spec, '--output', 'build/AppIcon.icns'], 'app-icon')
     except (OSError, subprocess.CalledProcessError):
         # A reused work directory may still have the old store image or an incomplete conversion.
@@ -1197,12 +1201,12 @@ def build(args, source):
     (tree/'build/shader-map.tsv').write_text('# TOTK control-code-sha256-v1\n')
     print('native-runtime',flush=True)
     build_runtime(work,logs/'native-runtime.log',2,env)
-    prepare_app_icon(py, tree, run)
     mode='full' if device else shader_mode()
     if mode=='none':print('Shaders are not bundled (OOT_BUNDLE_SHADERS=0): translated at first use',flush=True)
     else:
      shader_steps(work,tree,logs,run,device,mode=mode)
     if device:
+     prepare_app_icon(py, tree, run)
      # The phone's own Metal libraries and pipeline archive: the seed above is compiled for the device in ios/tools/build_ipa.py.
      run([py,tree/'ios/tools/build_ipa.py','--tree',tree,'--out',out,'--version','oot','--logs',logs,'--app-name','OcarinaOfTime','--bundle-id','org.macnativegames.oot',
          *([] if os.environ.get('OOT_IOS_ALL_SHADERS')=='1' else ['--listed-shaders-only']),   # user 2026-11-09: only the shaders the render pipelines use, for now

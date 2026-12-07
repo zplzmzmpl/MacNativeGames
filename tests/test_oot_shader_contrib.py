@@ -65,8 +65,8 @@ class Packaging(unittest.TestCase):
         self.assertIn('package_app(work,tree,app,', function(self.source, 'def update_runtime'))
 
     def test_the_app_has_the_games_icon(self):
-        # build/AppIcon.icns was made but never put in the app (2026-11-10: the desktop app had no icon)
         body = function(self.source, 'def _package_app')
+        self.assertIn('icon=mac_app_icon(out)', body)
         self.assertIn("clone_file(icon,res/'AppIcon.icns')", body)
         self.assertIn("info['CFBundleIconFile']='AppIcon'", body)
 

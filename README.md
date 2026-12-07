@@ -18,7 +18,7 @@
 
 在仓库根目录执行以下命令。所有构建文件都放在同一个临时目录中。
 
-本机版可用 `local-assets/covers/oot.jpg` 作为《时之笛》的封面。构建时会把该图复制进 Launcher，本机已有的副本也会随模板保留。这个目录用于存放自用图片。
+本机版统一用仓库中的 `local-assets/covers/oot.jpg` 作为《时之笛》的 Launcher 封面和 macOS 游戏图标。构建 Launcher 时会保留原图，并把它预先转换为随包携带的 `.icns`。以后打包或更新游戏时直接使用该图标。
 
 ```sh
 output=$(mktemp -d "$PWD/.launcher-build.XXXXXX")
@@ -53,9 +53,14 @@ for name in covers.json Covers Depth SharpScenes; do
   asset="$resources/$name"
   if [ -e "$asset" ] || [ -L "$asset" ]; then find -P "$asset" -depth -delete; fi
 done
-if [ -f local-assets/covers/oot.jpg ]; then
+if [ -f "$output/source/local-assets/covers/oot.jpg" ]; then
   mkdir -p "$resources/LocalCovers"
-  cp local-assets/covers/oot.jpg "$resources/LocalCovers/oot.jpg"
+  cp "$output/source/local-assets/covers/oot.jpg" "$resources/LocalCovers/oot.jpg"
+fi
+if [ -f "$resources/LocalCovers/oot.jpg" ]; then
+  uv run --offline --python "$output/.venv/bin/python" python -B \
+    "$output/source/games/oot/scripts/extract_app_icon.py" \
+    --cover "$resources/LocalCovers/oot.jpg" --output "$output/source/local-assets/covers/oot.icns"
 fi
 
 offline_sha=$(/usr/libexec/PlistBuddy -c 'Print MNGOfflineStoreSHA256' "$info")

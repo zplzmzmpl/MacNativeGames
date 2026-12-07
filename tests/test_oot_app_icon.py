@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import build_app
 
@@ -33,6 +33,20 @@ class AppIcon(unittest.TestCase):
                                     GAME/'assets/app-icon-original.json', '--output', 'build/AppIcon.icns'], 'app-icon')
         self.assertFalse(self.icon.exists())
         self.assertIn('logs/app-icon.log', output.getvalue())
+
+    def test_macos_packaging_prefers_the_prepared_local_cover(self):
+        installed = self.tree / 'Game.app'
+        existing = installed / 'Contents/Resources/AppIcon.icns'
+        existing.parent.mkdir(parents=True)
+        existing.write_bytes(b'previous icon')
+        cover = self.tree / 'local-assets/covers/oot.icns'
+        cover.parent.mkdir(parents=True)
+        cover.write_bytes(b'local cover icon')
+        with patch.object(oot_build, 'GAME', self.tree / 'games/oot'):
+            self.assertEqual(oot_build.mac_app_icon(installed), cover)
+            cover.unlink()
+            self.assertEqual(oot_build.mac_app_icon(installed), existing)
+            self.assertIsNone(oot_build.mac_app_icon(self.tree / 'First.app'))
 
     @unittest.skipUnless(sys.platform == 'darwin', 'AppKit and iconutil require macOS')
     def test_original_icon_migrates_and_repairs_a_reused_work_folder(self):
