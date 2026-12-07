@@ -22,6 +22,10 @@ STATE_FILE = 'upstream-tip'
 GFX = 'games/totk/third_party/d2r_gfx/'
 COLLECTOR = 'games/totk/scripts/collect_shaders.py'
 SOURCE_EXTENSIONS = ('.c', '.m', '.S')
+OOT_PIPELINE_HEADERS = {
+    GFX + 'gfx/nvn/nvn_pso4.h',
+    GFX + 'gfx/nvn/nvn_pso4_build.h',
+}
 
 WATCHED_DIRS = (
     'games/oot/', 'shared/', GFX, 'tools/deps/', 'tools/builder/', 'tools/builder_jobs/',
@@ -155,6 +159,8 @@ def classify(repo, sha, desktop_sources):
             result.review[path] = '测试变更，未证明桌面实现发生变化'
         elif path.startswith('games/oot/') and not path.startswith('games/oot/docs/'):
             result.alerts[path] = '《时之笛》桌面源码或构建输入'
+        elif path in OOT_PIPELINE_HEADERS:
+            result.alerts[path] = '《时之笛》桌面版使用的 Metal 4 管线归档依赖'
         elif path in desktop_sources or gfx_unit(path):
             before, after = map(mac_source, repo.versions(sha, status, path))
             if before is not None and after is not None and before != after:
