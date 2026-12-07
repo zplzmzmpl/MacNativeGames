@@ -12,16 +12,12 @@ SERVICES = ROOT / 'games/oot/runtime/services.c'
 PROBE_C = r'''
 #include "threads.c"
 #include <assert.h>
-#include <mach/mach_time.h>
 #include <stdatomic.h>
 #include <unistd.h>
 
 _Noreturn void runtime_fail(const char *message) { fprintf(stderr, "FAIL %s\n", message); exit(2); }
-uint64_t runtime_now_ns(void) {
-    mach_timebase_info_data_t t;
-    mach_timebase_info(&t);
-    return (uint64_t)((__uint128_t)mach_absolute_time() * t.numer / t.denom);
-}
+/* The scheduler must exercise the retry window independently of OS scheduling delays. */
+uint64_t runtime_now_ns(void) { return 1000000000ull; }
 uint64_t runtime_hle_tsd_off;   /* 0: handler finds owner outside guest code and refuses */
 int runtime_guest_code_pc(uint64_t pc) { (void)pc; return 0; }
 pthread_key_t runtime_keys[8];
@@ -135,7 +131,7 @@ class OotPreemptResignalTests(unittest.TestCase):
                     f'-I{ROOT / "games/oot/third_party/d2r_gfx/gfx/nvn/include"}',
                     str(src), '-o', str(exe),
                 ],
-               check=True, timeout=30,
+                check=True, timeout=30,
             )
             out = subprocess.run([str(exe)], check=True, capture_output=True, text=True, timeout=10)
             self.assertIn('kicks=3', out.stdout)

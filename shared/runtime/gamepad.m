@@ -31,7 +31,7 @@ static uint64_t tapUntil[CONTROLLER_BUTTONS];   /* ns, for tap */
 static int toggleOn[CONTROLLER_BUTTONS];        /* for toggle */
 static int toggleMoved[CONTROLLER_BUTTONS];     /* the stick moved since the toggle went on */
 static uint64_t gamepadRawLeftAt, gamepadRawRightAt;
-static int32_t gamepadNativeLx, gamepadNativeLy, gamepadNativeRx, gamepadNativeRy;   /* the sticks as GameController reads them */
+static int32_t gamepadNativeLx, gamepadNativeLy, gamepadNativeRx, gamepadNativeRy;   /* usable stick axes without fresh HID reports */
 static RuntimeGamepadState touchState;
 enum { CONTROLLER_OWN_BUTTONS = 0x1ffff };   /* physical buttons 0-16: the controller's, not the mouse's */
 
@@ -71,11 +71,14 @@ static void refresh_gamepads(void) {
         next.connected = 1;
         physical |= padPhysical;
         if (!capture && pad.buttons[GCInputButtonShare].isPressed) capture = 1;   /* the capture button (see runtime_capture_set_hook) */
-        nativeLx = stronger_axis(nativeLx, stick_axis(lx));
-        nativeLy = stronger_axis(nativeLy, stick_axis(ly));
         int wasActive = rawLeft.active;
         float rawX, rawY;
-        if (controller == rawLeftController && switch_left_get(&rawLeft, lx, ly, runtime_now_ns(), &rawX, &rawY)) {
+        int useRawLeft = controller == rawLeftController && switch_left_get(&rawLeft, lx, ly, runtime_now_ns(), &rawX, &rawY);
+        // When reports stop, a confirmed bad native axis must not drive the stick.
+        if (controller == rawLeftController && rawLeft.confirmed) lx = ly = 0;
+        nativeLx = stronger_axis(nativeLx, stick_axis(lx));
+        nativeLy = stronger_axis(nativeLy, stick_axis(ly));
+        if (useRawLeft) {
             lx = gamepad_hid_reach(&rawLeftReach[0], rawX);
             ly = gamepad_hid_reach(&rawLeftReach[1], rawY);
             rawAt = rawLeft.at;
@@ -83,11 +86,13 @@ static void refresh_gamepads(void) {
         }
         next.lx = stronger_axis(next.lx, stick_axis(lx));
         next.ly = stronger_axis(next.ly, stick_axis(ly));
-        nativeRx = stronger_axis(nativeRx, stick_axis(rx));
-        nativeRy = stronger_axis(nativeRy, stick_axis(ry));
         int rightWasActive = rawRight.active;
         float rawRX, rawRY;
-        if (controller == rawRightController && switch_left_get(&rawRight, rx, ry, runtime_now_ns(), &rawRX, &rawRY)) {
+        int useRawRight = controller == rawRightController && switch_left_get(&rawRight, rx, ry, runtime_now_ns(), &rawRX, &rawRY);
+        if (controller == rawRightController && rawRight.confirmed) rx = ry = 0;
+        nativeRx = stronger_axis(nativeRx, stick_axis(rx));
+        nativeRy = stronger_axis(nativeRy, stick_axis(ry));
+        if (useRawRight) {
             rx = gamepad_hid_reach(&rawRightReach[0], rawRX);
             ry = gamepad_hid_reach(&rawRightReach[1], rawRY);
             rawRightAt = rawRight.at;
@@ -261,7 +266,7 @@ static RuntimeGamepadState text_state_locked(void) {
     if (gamepadRawLeftAt && runtime_now_ns() - gamepadRawLeftAt > 250000000ULL) {
         state.lx = gamepadNativeLx; state.ly = gamepadNativeLy;
     }
-    if (gamepadRawRightAt && runtime_now_ns() - gamepadRawRightAt > 250000000ULL) {   /* the right stick's HID fallback too (after PR #844) */
+    if (gamepadRawRightAt && runtime_now_ns() - gamepadRawRightAt > 250000000ULL) {
         state.rx = gamepadNativeRx; state.ry = gamepadNativeRy;
     }
     return state;
@@ -278,7 +283,7 @@ void runtime_gamepad_read(RuntimeGamepadState *out) {
     if (gamepadRawLeftAt && runtime_now_ns() - gamepadRawLeftAt > 250000000ULL) {
         out->lx = gamepadNativeLx; out->ly = gamepadNativeLy;
     }
-    if (gamepadRawRightAt && runtime_now_ns() - gamepadRawRightAt > 250000000ULL) {   /* the HID reports stopped: GameController's right stick */
+    if (gamepadRawRightAt && runtime_now_ns() - gamepadRawRightAt > 250000000ULL) {
         out->rx = gamepadNativeRx; out->ry = gamepadNativeRy;
     }
     out->buttons |= touchState.buttons | pressedEdges;
