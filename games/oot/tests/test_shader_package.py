@@ -9,6 +9,7 @@ import plistlib
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 GAME=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('oot_package',GAME/'build.py')
@@ -48,6 +49,22 @@ class PackageTests(unittest.TestCase):
         os.utime(self.source,ns=(prior.st_atime_ns,prior.st_mtime_ns))
         with self.assertRaisesRegex(ValueError,'damaged shader seed'):
             package.verify_shader_resources(self.tree)
+
+    def test_recorded_shader_resources_are_checked_once_and_only_changed_content_is_read(self):
+        package.verify_shader_resources(self.tree)
+        shared=package.build_helpers()
+        paths=[self.source,*(self.libs/name for name in self.library_metadata['files'])]
+        with mock.patch.object(shared,'checked_file_record',wraps=shared.checked_file_record) as check, \
+             mock.patch.object(shared,'sha256',wraps=shared.sha256) as digest:
+            package.verify_shader_resources(self.tree)
+            self.assertCountEqual([call.args[0] for call in check.call_args_list],paths)
+            self.assertFalse([call for call in digest.call_args_list if call.args[0] in paths])
+            check.reset_mock();digest.reset_mock()
+            self.recorded_library.write_bytes(self.recorded_library.read_bytes())
+            package.verify_shader_resources(self.tree)
+            self.assertCountEqual([call.args[0] for call in check.call_args_list],paths)
+            self.assertEqual([call.args[0] for call in digest.call_args_list if call.args[0] in paths],
+                             [self.recorded_library])
 
     def test_incomplete_libraries_are_not_packaged(self):
         self.library_metadata['complete']=False
@@ -95,8 +112,10 @@ class PackageTests(unittest.TestCase):
         link=resources/'build/shader-seed'
         self.assertTrue(link.is_symlink())
         self.assertFalse(os.path.isabs(os.readlink(link)))
-        self.assertTrue((link/self.source.name).is_file())
-        self.assertEqual((resources/'build/shader-libs'/self.recorded_library.name).read_bytes(),
+        from games.oot.scripts.seed_image import read_part
+        libraries=resources/'build/shader-libs'
+        self.assertEqual(read_part(link.resolve().with_suffix('.img.000'))[self.source.name],self.source.read_bytes())
+        self.assertEqual(read_part(libraries.resolve().with_suffix('.img.000'))[self.recorded_library.name],
                          self.recorded_library.read_bytes())
 
 

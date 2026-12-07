@@ -1,5 +1,6 @@
 """Ocarina of Time's isolated native build, called by the repository build_app.py."""
 import concurrent.futures
+import fcntl
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 
 GAME=Path(__file__).resolve().parent
 if str(GAME.parents[1]) not in sys.path:sys.path.append(str(GAME.parents[1]))   # the repository root, after this folder
@@ -269,7 +271,8 @@ def verify_shader_resources(tree, mode='full'):
     """Check every prepared variant/library and bind both manifests into the normal build record."""
     seed,libraries,_=shader_dirs(tree,mode)
     if not seed.exists():return None   # explicit development packages from before offline preparation
-    metadata=json.loads((seed/'seed-manifest.json').read_text())
+    seed_manifest=(seed/'seed-manifest.json').read_bytes()
+    metadata=json.loads(seed_manifest)
     chain=re.search(r'#define DMSH_CHAIN "([^"]+)"\s*/\* game: oot\b',(GAME/'third_party/d2r_gfx/gfx/nvn/dmsh_chain.h').read_text())[1]   # the shared layer's line for this game
     imported=imported_romfs(tree)   # the seed is translated from this tree's own RomFS image (#2009: images differ by dump)
     if (metadata.get('version')!='oot' or metadata.get('source_romfs_sha256')!=imported['sha256'] or
@@ -278,29 +281,23 @@ def verify_shader_resources(tree, mode='full'):
         metadata.get('nvn_depth_mode')!='minus-w' or not metadata.get('corpus_shaders') or
         metadata.get('translated_default')!=metadata['corpus_shaders']):
         raise ValueError('OOT shader seed is incomplete or belongs to another translation context')
-    libs=json.loads((libraries/'libraries-manifest.json').read_text())
+    libraries_manifest=(libraries/'libraries-manifest.json').read_bytes()
+    libs=json.loads(libraries_manifest)
     if not libs.get('complete'):raise ValueError('OOT Metal libraries are incomplete')
     if '-fpreserve-invariance' not in libs.get('compiler','').split():raise ValueError('OOT Metal libraries lack position invariance')
     shared=build_helpers()
-    known_seed=shared.seed_digests(seed);known_libs=shared.seed_digests(libraries)
     for name,want in metadata['files'].items():
-        if Path(name).name!=name or shared.seed_sha256(seed,name,known_seed)!=want:raise ValueError('damaged shader seed: '+name)
         if name.endswith('_b.metal'):
             if libs.get('subset') and name not in libs['sources']:continue   # OOT_SHADER_SUBSET builds: compiled by the game at first use
             if libs['sources'].get(name)!=want:raise ValueError('library source differs from seed: '+name)
             library=want+'.metallib'
-            if shared.seed_sha256(libraries,library,known_libs)!=libs['files'].get(library):raise ValueError('damaged Metal library: '+library)
-    for library,want in libs['files'].items():
-        if Path(library).name!=library or shared.seed_sha256(libraries,library,known_libs)!=want:
-            raise ValueError('damaged Metal library: '+library)
-    scripts=str(GAME/'scripts')
-    if scripts not in sys.path:sys.path.insert(0,scripts)
-    from prepare_shader_seed import record_verified
-    record_verified(seed,metadata['files']);record_verified(libraries,libs['files'])
+            if library not in libs['files']:raise ValueError('damaged Metal library: '+library)
+    shared.verify_files(seed,metadata['files'],'shader seed')
+    shared.verify_files(libraries,libs['files'],'Metal library',record=libraries/'libraries-verified.json')
     record=dict(schema=1,chain=chain,nvn_depth_mode=metadata['nvn_depth_mode'],
                 corpus_shaders=metadata['corpus_shaders'],shaders=metadata['shaders'],
-                seed_manifest_sha256=sha(seed/'seed-manifest.json'),
-                libraries_manifest_sha256=sha(libraries/'libraries-manifest.json'),compiler=libs['compiler'])
+                seed_manifest_sha256=hashlib.sha256(seed_manifest).hexdigest(),
+                libraries_manifest_sha256=hashlib.sha256(libraries_manifest).hexdigest(),compiler=libs['compiler'])
     # record_ns2_device_build already hashes every build/game-data/oot file.
     (tree/'build/game-data/oot/precompiled-shaders.json').write_text(json.dumps(record,indent=2)+'\n')
     return record
@@ -390,10 +387,10 @@ def shader_bundle(tree,record,mode='full'):
 def pipeline_files_stamp(pipelines):
     return build_helpers().pipeline_files_stamp(pipelines)
 
-def pipeline_bundle(tree,pipelines,suffix=''):
+def pipeline_bundle(tree,pipelines,suffix='',*,digests=None):
     logs=tree.parent/'logs';logs.mkdir(exist_ok=True)
     return build_helpers().pipeline_bundle(pipelines,tree/f'build/pipeline-bundles/Pipelines-oot{suffix}.bundle',
-                                           f'org.macnativegames.oot.pipelines.oot{suffix.replace("-",".")}',logs)
+                                           f'org.macnativegames.oot.pipelines.oot{suffix.replace("-",".")}',logs,digests=digests)
 
 def place_helper(bundle,app,installed):
     return build_helpers().place_helper(bundle,app,installed)
@@ -415,7 +412,20 @@ def pipeline_cache(folder, suffix):
         print(f'pipeline archive: {target.name} takes over {newest.name} (kept across chains; changed pipelines are compiled again)',flush=True)
     return target
 
-def compute_pipeline_archive(work, tree, lists, mode='full'):
+def read_warm_lists(lists):
+    return {path: path.read_bytes() for path in lists}
+
+
+def warm_list_counts(warm):
+    render = mesh = 0
+    for data in warm.values():
+        for line in data.splitlines():
+            render += line.startswith((b'R\t', b'B\t', b'T\t'))
+            mesh += line.startswith(b'M\t')
+    return render, mesh
+
+
+def compute_pipeline_archive(work, tree, lists, mode='full', *, warm=None, inputs=None):
     """Build every seed compute pipeline and, with them, the render pipelines the App's warm-up lists name (lists: the
     pso_title.tsv / pso_manifest.tsv resolve_lists made from the current games/oot/assets/shader_list.tsv, the files the
     App carries), then package only a complete verified archive: every planned compute pipeline must be in the index; the
@@ -427,8 +437,10 @@ def compute_pipeline_archive(work, tree, lists, mode='full'):
     seed,libraries,suffix=shader_dirs(tree,mode)
     rows=compute_rows(seed)
     folder=tree/'build/compute-pipelines';folder.mkdir(parents=True,exist_ok=True)
-    plan=folder/'compute.tsv';plan.write_text('\n'.join(rows)+'\n')
-    chain=json.loads((seed/'seed-manifest.json').read_text())['chain']
+    plan=folder/f'compute{suffix}.tsv'
+    plan_data=('\n'.join(rows)+'\n').encode()
+    if not plan.is_file() or plan.read_bytes()!=plan_data:plan.write_bytes(plan_data)
+    chain=inputs['chain'] if inputs is not None else json.loads((seed/'seed-manifest.json').read_text())['chain']
     check_runtime_chain(work/'build/oot-native',chain)
     cache=pipeline_cache(folder,suffix)   # a title build's own: its pruning never reaches the full build's files
     # Kept from one package to the next, also when the runtime changed: with TOTK_PAR_RECHECK=1 the tool makes every listed
@@ -441,10 +453,11 @@ def compute_pipeline_archive(work, tree, lists, mode='full'):
     # shader-libs, the full build's: Metal finds an archived pipeline only with the very library binary it was made from
     env=dict(os.environ,TOTK_NATIVE_DIR=str(tree/'build'),TOTK_SHADER_CACHE=str(cache),TOTK_SHADER_LIBS_DIR=str(libraries),
              TOTK_SHADER_SEED_DIR=str(seed),TOTK_PIPELINE_ARCHIVE_HOST='1',TOTK_DEBUG_LOG='1',TOTK_PAR_RECHECK='1')
-    lists_sha256={p.name:sha(p) for p in lists}   # check_archive_lists compares them with the files the App carries
-    lists=[p for p in lists if p.is_file() and any(l and not l.startswith('#') for l in p.read_text().splitlines())]
-    render_rows=sum(1 for p in lists for l in p.read_text().splitlines() if l.startswith(RENDER_ROWS))
-    mesh_rows=sum(1 for p in lists for l in p.read_text().splitlines() if l.startswith(MESH_ROWS))
+    warm=warm if warm is not None else read_warm_lists(lists)
+    lists_sha256=inputs['lists_sha256'] if inputs is not None else {
+        p.name:hashlib.sha256(data).hexdigest() for p,data in warm.items()}
+    lists=[p for p,data in warm.items() if any(line and not line.startswith(b'#') for line in data.splitlines())]
+    render_rows,mesh_rows=warm_list_counts(warm)
     print(f'Preparing {len(rows)} compute pipelines, {render_rows} listed render pipelines and {mesh_rows} listed mesh pipelines before packaging',flush=True)
     with GameSlot(owner='build',purpose='OOT offline pipelines',expect_seconds=3600),log.open('w') as f:
         tool=subprocess.run([work/'build/oot-native',tree/'rewritten/oot','pipeline-archive',plan,*lists],
@@ -458,40 +471,25 @@ def compute_pipeline_archive(work, tree, lists, mode='full'):
         raise ValueError('incomplete pipeline archive: '+str(report))
     if report['failed']:print(f"[RED] {report['failed']} listed pipelines were not built; see {log}",flush=True)
     target=tree/f'build/pipelines{suffix}'
-    try:   # the last record: an archive file of the same name, size and modification time keeps its digest (below)
-        previous=json.loads((target/'compute-manifest.json').read_text())
-        known={n:(d,tuple(previous.get('file_identity',{}).get(n,())))for n,d in previous.get('files',{}).items()}
-    except (OSError,ValueError,AttributeError):
-        known={}
-    count=build_helpers().mac_pipeline_files(cache/'pipelines',target,report['arch'],chain)
-    expected={'c'+hashlib.sha256(row[2:].encode()).hexdigest()[:40]for row in rows}
-    index=target/f"pipelines-{report['arch']}.tsv"
-    actual={line.split('\t')[0]for line in index.read_text().splitlines()} if index.exists() else set()
-    missing=missing_compute(rows,actual)
-    if missing:raise ValueError(missing_compute_message(missing,report['arch'],log))
-    mesh_indexed=sum(1 for key in actual if key.startswith(MESH_KEY))
-    if mesh_rows and not mesh_indexed:raise ValueError(f'the pipeline archive holds none of the {mesh_rows} listed mesh pipelines; see {log}')
-    if mesh_indexed<mesh_rows:print(f'[RED] {mesh_rows-mesh_indexed} of {mesh_rows} listed mesh pipelines are not in the archive; see {log}',flush=True)
-    # The archive files' digests: an archive file clone keeps the time of the file the tool wrote (mac_pipeline_files), so
-    # one of the last record's name, size and time keeps its digest; the rest (the index files, rewritten every time, and
-    # archives the tool wrote again) are read, on all cores. Reading all 3,791 files (6.8 GB) again took part of every
-    # express update's ~23 s outside the fill (2026-11-16).
-    def file_digest(p):
-        st=p.stat();ident=(st.st_size,st.st_mtime_ns)
-        old=known.get(p.name)
-        return (old[0] if p.suffix in ('.metalarchive','.mtl4a') and old and old[1]==ident else sha(p)),ident
-    import concurrent.futures
-    names=sorted(p for p in target.iterdir() if p.is_file() and p.name!='compute-manifest.json')
-    with concurrent.futures.ThreadPoolExecutor(16) as pool:
-        digests=dict(zip((p.name for p in names),pool.map(file_digest,names)))
-    report.update(planned=len(rows),listed_render=render_rows,listed_mesh=mesh_rows,mesh_indexed=mesh_indexed,lists=[p.name for p in lists],lists_sha256=lists_sha256,indexed=count,chain=chain,
-                  plan_sha256=sha(plan),runtime_sha256=sha(work/'build/oot-native'),
-                  files={n:d for n,(d,_) in digests.items()},file_identity={n:list(i) for n,(_,i) in digests.items()})
-    (target/'compute-manifest.json').write_text(json.dumps(report,indent=2)+'\n')
+
+    def validate(owners, digests):
+        missing=missing_compute(rows,owners)
+        if missing:raise ValueError(missing_compute_message(missing,report['arch'],log))
+        mesh_indexed=sum(1 for key in owners if key.startswith(MESH_KEY))
+        if mesh_rows and not mesh_indexed:
+            raise ValueError(f'the pipeline archive holds none of the {mesh_rows} listed mesh pipelines; see {log}')
+        if mesh_indexed<mesh_rows:
+            print(f'[RED] {mesh_rows-mesh_indexed} of {mesh_rows} listed mesh pipelines are not in the archive; see {log}',flush=True)
+        report.update(planned=len(rows),listed_render=render_rows,listed_mesh=mesh_rows,mesh_indexed=mesh_indexed,
+                      lists=[p.name for p in lists],lists_sha256=lists_sha256,indexed=len(owners),chain=chain,
+                      plan_sha256=hashlib.sha256(plan_data).hexdigest(),
+                      runtime_sha256=inputs['runtime_sha256'] if inputs is not None else sha(work/'build/oot-native'),
+                      files=dict(sorted(digests.items())))
+        return {'compute-manifest.json':(json.dumps(report,indent=2)+'\n').encode()}
+
+    build_helpers().mac_pipeline_files(cache/'pipelines',target,report['arch'],chain,validate=validate)
     return target
 
-RENDER_ROWS=('R\t','B\t','T\t')   # the warm rows that are render pipelines (shader_list.py row kinds)
-MESH_ROWS=('M\t',)                 # mesh pipelines: archived since 2026-11-11 (nvn_mesh_tasks.inc mtk_archive_key)
 MESH_KEY='m'                       # their archive keys ('m' + 40 hex; render keys are hex, compute keys 'c' + hex)
 WARM_LISTS=('pso_title.tsv','pso_manifest.tsv')
 MICROPHONE_USAGE=('With the microphone switched on in the settings panel, you can play the ocarina into it '
@@ -521,14 +519,102 @@ def check_archive_lists(build):
     want=report.get('lists_sha256')
     if not isinstance(want,dict) or sorted(want)!=sorted(WARM_LISTS):
         raise ValueError(f'{record} does not name the warm-up lists it was built from (lists_sha256): package again')
-    for name in WARM_LISTS:
-        path=build/name
-        if not path.is_file():raise ValueError(f'the App has no {path}')
-        if sha(path)!=want[name]:raise ValueError(f'the pipeline archive was built from another {name} than the App carries ({path})')
-    for field,kinds,what in (('listed_render',RENDER_ROWS,'render'),('listed_mesh',MESH_ROWS,'mesh')):
-        rows=sum(1 for name in WARM_LISTS for line in (build/name).read_text().splitlines() if line.startswith(kinds))
+    try:
+        warm=read_warm_lists(build/name for name in WARM_LISTS)
+    except FileNotFoundError as error:
+        raise ValueError(f'the App has no {error.filename}') from error
+    for path,data in warm.items():
+        if hashlib.sha256(data).hexdigest()!=want[path.name]:
+            raise ValueError(f'the pipeline archive was built from another {path.name} than the App carries ({path})')
+    render,mesh=warm_list_counts(warm)
+    for field,rows,what in (('listed_render',render,'render'),('listed_mesh',mesh,'mesh')):
         if report.get(field)!=rows:
             raise ValueError(f"the pipeline archive planned {report.get(field)} listed {what} pipelines, the App's lists name {rows}")
+
+
+def pipeline_host_identity(runtime):
+    """Ask the same Metal device used by the archive tool, without opening the game."""
+    try:
+        result=subprocess.run([runtime,'--pipeline-host-identity'],capture_output=True,check=True,timeout=15)
+        identity=json.loads(result.stdout)
+    except (OSError,subprocess.SubprocessError,ValueError):
+        return None
+    if (isinstance(identity,dict) and identity.get('schema')==build_helpers().PAR_SCHEMA and
+            all(isinstance(identity.get(k),str) and identity[k] not in ('','?') for k in ('arch','gpu','os')) and
+            isinstance(identity.get('registry_id'),int) and identity['registry_id']>0):
+        return identity
+    return None
+
+
+def pipeline_inputs(work,tree,warm,shader_record,list_sha):
+    runtime=work/'build/oot-native'
+    build=tree/'build'
+    environment={key:value for key,value in os.environ.items()
+                 if key.startswith(('TOTK_','OOT_','DM_','NVN_')) and not key.startswith('TOTK_GAME_SLOT_')}
+    return {
+        'schema':1,
+        'host':pipeline_host_identity(runtime),
+        'runtime_sha256':sha(runtime),
+        'chain':shader_record['chain'],
+        'seed_sha256':shader_record['seed_manifest_sha256'],
+        'libraries_sha256':shader_record['libraries_manifest_sha256'],
+        'shared_list_sha256':list_sha,
+        'lists_sha256':{p.name:hashlib.sha256(data).hexdigest() for p,data in warm.items()},
+        'compute_planner_sha256':sha(GAME/'scripts/prepare_compute_pipelines.py'),
+        'runtime_data':{name:file_sha(build/name) for name in (
+            'shader-map.tsv','game-data/oot/runtime-tables.bin',
+            'shader-service/totk_xlate','shader-service/oot_write_proof.dylib')},
+        'environment_sha256':hashlib.sha256(json.dumps(environment,sort_keys=True).encode()).hexdigest(),
+    }
+
+
+class PreparedPipelines(NamedTuple):
+    bundle: Path
+    manifest: Path
+    keep_installed: bool
+    receipt: Path
+    record: dict
+
+
+def prepare_pipeline_package(work,tree,out,lists,mode,shader_record,list_sha,c1,pools):
+    """Reuse a sealed helper only when the verified inputs and every helper file are still the same."""
+    shared=build_helpers()
+    warm=read_warm_lists(lists)
+    inputs=pipeline_inputs(work,tree,warm,shader_record,list_sha)
+    inputs['pipeline_proofs']={p.name:sha(p) for p in (c1,pools)}
+    suffix=shader_dirs(tree,mode)[2]
+    build=tree/'build'
+    manifest=build/f'pipelines{suffix}/compute-manifest.json'
+    receipt=build/f'compute-pipelines/verified-package{suffix}.json'
+    work_bundle=build/f'pipeline-bundles/Pipelines-oot{suffix}.bundle'
+    installed=out/'Contents/Helpers'/work_bundle.name
+    prior=shared.read_json_dict(receipt)
+    installed_id=prior.get('installed_identity') if prior.get('app')==str(out.resolve()) else None
+    installed_intact=bool(installed_id and shared.pipeline_bundle_identity(installed)==installed_id)
+    manifest_sha=prior.get('manifest_sha256')
+    if inputs['host'] and prior.get('inputs')==inputs and manifest_sha and manifest_sha==file_sha(manifest):
+        if installed_intact:
+            print('   pipeline archive: reusing the verified installed bundle',flush=True)
+            return PreparedPipelines(installed,manifest,True,receipt,prior)
+        work_id=prior.get('work_identity')
+        if not installed_id and work_id and shared.pipeline_bundle_identity(work_bundle)==work_id:
+            print('   pipeline archive: reusing the verified work bundle',flush=True)
+            return PreparedPipelines(work_bundle,manifest,False,receipt,prior)
+
+    pipelines=compute_pipeline_archive(work,tree,lists,mode,warm=warm,inputs=inputs)
+    raw=manifest.read_bytes()
+    report=json.loads(raw)
+    bundle=pipeline_bundle(tree,pipelines,suffix,digests=report['files'])
+    keep=installed_intact and all((installed/name).read_bytes()==(bundle/name).read_bytes()
+                                  for name in shared.HELPER_SIGNATURE)
+    stamp=shared.read_json_dict(work_bundle.with_name(work_bundle.name+'.json'))
+    complete=(inputs['host'] and inputs['host']['arch']==report['arch'] and
+              not report['failed'] and report['mesh_indexed']>=report['listed_mesh'])
+    record=dict(inputs=inputs,manifest_sha256=hashlib.sha256(raw).hexdigest(),
+                work_identity=stamp.get('identity')) if complete else {}
+    if keep and record:
+        record['installed_identity']=installed_id
+    return PreparedPipelines(bundle,manifest,keep,receipt,record)
 
 TRANSLATOR_FILES=(('totk_xlate','totk_xlate.sha256'),('oot_write_proof.dylib','oot_write_proof.dylib.sha256'))
 
@@ -567,6 +653,12 @@ def check_translator(tree,mode):
 def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=None,mode=None,*,runtime_commit=None):
     """Stage a sealed App containing its runtime data, then replace the closed App. mode: shader_mode, recorded in the
     App (MNGShaders) for its updates and MNG Launcher."""
+    with (work/'.package.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        return _package_app(work,tree,out,game_data_mode,game_data_folder,shared,mode,runtime_commit)
+
+
+def _package_app(work,tree,out,game_data_mode,game_data_folder,shared,mode,runtime_commit):
     mode=mode or shader_mode()
     clock=[time.monotonic()]
     def took(what):   # every part's time in the log (user 2026-11-16: "极速更新 还是 太慢 看看如何优化")
@@ -583,10 +675,9 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     took('c1 list')
     pools=pool_list(work,tree,mode) if shader_record else None
     took('pool sources')
-    pipelines=compute_pipeline_archive(work,tree,lists,mode) if shader_record else None
+    pipelines=prepare_pipeline_package(work,tree,out,lists,mode,shader_record,list_sha,c1,pools) if shader_record else None
     took('pipeline archive')
     prepared=shader_bundle(tree,shader_record,mode) if shader_record else None
-    piped=pipeline_bundle(tree,pipelines,suffix) if pipelines else None
     took('shader data and pipeline bundles')
     opening_overlay=tree/'extracted/oot/opening-patches'
     subprocess.run([sys.executable,GAME/'scripts/make_opening_overlay.py','--romfs',tree/'extracted/oot/romfs',
@@ -597,11 +688,18 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     mac=temporary/'Contents/MacOS';res=temporary/'Contents/Resources';data=res/'totk'
     mac.mkdir(parents=True);data.mkdir(parents=True)
     clone_file(work/'build/oot-native',mac/'OcarinaOfTime')
-    if piped:   # the archive in its own signed bundle, read through build/pipelines (totk_pipeline_archive.h exe_rel("pipelines"))
-        kept=place_helper(piped,temporary,out)
+    pipeline_identity=None
+    if pipelines:
+        piped=pipelines.bundle
+        kept=place_helper(piped,temporary,out if pipelines.keep_installed else None)
         link=data/'build/pipelines';link.parent.mkdir(parents=True,exist_ok=True)
-        link.symlink_to(os.path.relpath(temporary/'Contents/Helpers'/piped.name/'Contents/Resources/pipelines',link.parent))
-        clone_file(pipelines/'compute-manifest.json',data/'build/compute-manifest.json')   # its record: names this runtime, changes every time
+        helper=Path('Contents/Helpers')/piped.name
+        link.symlink_to(os.path.relpath(temporary/helper/'Contents/Resources/pipelines',link.parent))
+        clone_file(pipelines.manifest,data/'build/compute-manifest.json')
+        pipeline_identity=(pipelines.record.get('installed_identity') if kept else
+                           build_helpers().pipeline_bundle_identity(temporary/helper))
+        if kept and not pipeline_identity:pipeline_identity=build_helpers().pipeline_bundle_identity(out/helper)
+        if not pipeline_identity:raise ValueError('incomplete pipeline bundle during App staging')
         print('   pipeline archive: '+('unchanged, moved in from the installed App' if kept else 'bundle cloned in'),flush=True)
     for rel in ('build/game-data/oot','build/shader-service','extracted/oot/exefs',
                 'extracted/firmware/shared-fonts'):
@@ -677,7 +775,18 @@ def package_app(work,tree,out,game_data_mode='app',game_data_folder=None,shared=
     # signature-only bundle, which is only complete once install_app moved the installed one in.
     # The installed .app folder stays and takes the new contents: macOS keeps its first-run check of an app with the folder.
     while app_running(out):time.sleep(5)   # the build may have taken a while: the App is replaced only once it is closed
-    build_app.install_app(temporary,out)
+    def verify(app):
+        if pipelines and build_app.pipeline_bundle_identity(app/helper)!=pipeline_identity:
+            return False
+        return build_app.app_seal_valid(app)
+    build_app.install_app(temporary,out,verify=verify)
+    if pipelines and pipelines.record:
+        record={**pipelines.record,'app':str(out.resolve()),'installed_identity':pipeline_identity}
+        if build_app.read_json_dict(pipelines.receipt)!=record:
+            try:
+                build_app.write_json_atomic(pipelines.receipt,record)
+            except OSError as error:
+                print(f'   could not save verified pipeline reuse record: {error}',flush=True)
     took('installed, its seal checked')
     # What this build replaced and no later one reads (old translation contexts, moved-aside bundles and libraries,
     # chain-named pipeline folders): the work folder had grown to 256 GB by 2026-11-17 (work_prune.py; user: "每次 更新完

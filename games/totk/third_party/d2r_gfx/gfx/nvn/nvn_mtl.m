@@ -12471,6 +12471,23 @@ void mtl_pipeline_archive_quit(void) {
                         (unsigned long long)atomic_load(&g_fn4_gave_up));
 #endif
 }
+#ifdef GAME_OOT
+int mtl_pipeline_host_identity(void) {
+    @autoreleasepool {
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        NSString *arch = dev.architecture.name;
+        if (!dev || !arch.length) return 1;
+        NSMutableDictionary *identity = [par_identity(dev) mutableCopy];
+        identity[@"arch"] = arch;
+        identity[@"registry_id"] = @(dev.registryID);
+        NSData *json = [NSJSONSerialization dataWithJSONObject:identity options:NSJSONWritingSortedKeys error:nil];
+        if (!json) return 1;
+        fwrite(json.bytes, 1, json.length, stdout);
+        fputc('\n', stdout);
+        return 0;
+    }
+}
+#endif
 int mtl_pipeline_archive_tool(int argc, char **argv) {
     g_compute_archive_tool=1;
     if (argc < 1 || !getenv("TOTK_SHADER_CACHE") || !getenv("TOTK_SHADER_SEED_DIR"))

@@ -106,7 +106,8 @@ class AppLocalizations(unittest.TestCase):
 
     def test_package_app_writes_them(self):
         source = (GAME / 'build.py').read_text()
-        package = source[source.index('def package_app('):source.index('\ndef ', source.index('def package_app(') + 1)]
+        start = source.index('def _package_app(')
+        package = source[start:source.index('\ndef ', start + 1)]
         self.assertTrue('CFBundleLocalizations=list(APP_LOCALIZATIONS)' in package, 'package_app writes no CFBundleLocalizations')
 
 

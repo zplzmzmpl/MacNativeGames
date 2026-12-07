@@ -78,10 +78,12 @@ class ArchiveLists(unittest.TestCase):
                                  'write_failed': 0, 'arch': ARCH, 'libs': (env or {}).get('TOTK_SHADER_LIBS_DIR', '')}) + '\n')
         return types.SimpleNamespace(returncode=0)
 
-    def fake_files(self, source, target, arch, chain):
+    def fake_files(self, source, target, arch, chain, *, validate):
         target.mkdir(parents=True, exist_ok=True)
         ids = ['c' + __import__('hashlib').sha256(row[2:].encode()).hexdigest()[:40] for row in COMPUTE]
         ids += [f'm{n:040x}' for n in range(self.mesh_archived)]   # mesh keys: 'm' + 40 hex (mtk_archive_key)
+        for name, payload in validate(dict.fromkeys(ids, 'fixture'), {}).items():
+            (target / name).write_bytes(payload)
         (target / f'pipelines-{arch}.tsv').write_text(''.join(i + '\t' + i + '\n' for i in ids))
         return len(ids)
 
@@ -165,10 +167,11 @@ class ArchiveLists(unittest.TestCase):
 
     def test_packaging_checks_the_app_before_it_is_installed(self):
         body = (GAME / 'build.py').read_text()
-        package = body[body.index('def package_app'):body.index('\ndef ', body.index('def package_app') + 1)]
+        start = body.index('def _package_app')
+        package = body[start:body.index('\ndef ', start + 1)]
         check = package.index("check_archive_lists(data/'build')")
         self.assertLess(package.index("clone_file(manifest,data/'build/pso_manifest.tsv')"), check)
-        self.assertLess(check, package.index('install_app(temporary,out)'))
+        self.assertLess(check, package.index('install_app(temporary,out,verify=verify)'))
 
 
 

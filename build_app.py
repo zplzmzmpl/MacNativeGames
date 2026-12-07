@@ -7,7 +7,7 @@ The macOS build needs Xcode with the Metal toolchain.
 See games/oot/docs/install.md for the build and Launcher update instructions.
 """
 
-import argparse, concurrent.futures, ctypes, errno, glob, hashlib, itertools, json, os, platform, plistlib, shutil, stat, struct, subprocess, sys, threading, time
+import argparse, concurrent.futures, ctypes, errno, fcntl, glob, hashlib, itertools, json, os, platform, plistlib, shutil, stat, struct, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent
@@ -134,6 +134,60 @@ def sha256(path):
         while chunk := f.read(8 << 20):
             h.update(chunk)
     return h.hexdigest()
+
+
+def file_identity(info):
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def read_json_dict(path):
+    try:
+        value = json.loads(path.read_bytes())
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_json_atomic(path, value):
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f'.{path.name}-', delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            output.write(json.dumps(value, separators=(',', ':')).encode() + b'\n')
+            output.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def verification_records(path):
+    record = read_json_dict(path)
+    files = record.get('files')
+    return files if record.get('schema') == 1 and isinstance(files, dict) else {}
+
+
+def checked_file_record(path, expected, prior):
+    """A verified identity and digest, or None for a missing or mismatched file."""
+    try:
+        info = path.stat()
+        if stat.S_ISREG(info.st_mode):
+            entry = file_identity(info) + [expected]
+            if entry == prior or sha256(path) == expected:
+                return entry
+    except FileNotFoundError:
+        pass
+    return None
+
+
+def verify_files(folder, expected, label, *, record=None):
+    record = record or folder.with_name(folder.name + '.verified.json')
+    known = verification_records(record)
+    verified = {}
+    for name, digest in expected.items():
+        if Path(name).name != name or not (entry := checked_file_record(folder / name, digest, known.get(name))):
+            raise ValueError(f'damaged {label}: {name}')
+        verified[name] = entry
+    if verified != known:
+        write_json_atomic(record, {'schema': 1, 'files': verified})
 
 
 def seed_digests(seed):
@@ -1909,6 +1963,8 @@ def keep_game_data(new, old, *, verify=app_seal_valid, _moves=None):
         # in update_runtime.py's new app it is only its signature (Info.plist, _CodeSignature), what the app's seal records.
         # Pipelines: Ocarina of Time's pipeline archive (games/oot/build.py pipeline_bundle, 6.8 GB), the same way (2026-11-16)
         before = old / 'Contents/Helpers' / bundle.name
+        if bundle.name.startswith('Pipelines-') and (bundle / 'Contents/Resources').is_dir():
+            continue  # a complete staged archive must not be replaced with the installed copy
         if not all((before / rel).is_file() and (before / rel).read_bytes() == (bundle / rel).read_bytes()
                    for rel in ('Contents/_CodeSignature/CodeResources', 'Contents/Info.plist')):
             continue
@@ -1961,15 +2017,22 @@ def remove_in_background(path):
 
 
 def install_app(new, out, *, verify=None, remove=None):
-    """Put the signed app `new` at `out`. Its seal is checked once, before the installed app is touched: by keep_game_data
-    when the installed game data is kept, else here (a seal that does not verify stops the build and leaves the installed
+    """Put the signed app `new` at `out`. Its seal is checked before it is installed: by keep_game_data when it moves
+    installed helpers, else here (a seal that does not verify stops the build and leaves the installed
     app as it is). The installed .app folder stays and takes the new contents; the replaced contents go to a folder whose
     name is not an app's, deleted in the background with any left by an earlier packaging. Returns whether the installed
     game data was kept."""
     verify, remove = verify or app_seal_valid, remove or remove_in_background
+    verified = False
+
+    def check(app):
+        nonlocal verified
+        verified = verify(app)
+        return verified
+
     with _AppMoves() as moves:
-        kept = out.exists() and keep_game_data(new, out, verify=verify, _moves=moves)
-        if not kept and not verify(new):
+        kept = out.exists() and keep_game_data(new, out, verify=check, _moves=moves)
+        if not verified and not verify(new):
             raise BuildError(f'{new}: the new app\'s signature does not verify (codesign --verify --strict); the installed app is unchanged')
         leftovers = sorted(out.parent.glob(f'{glob.escape(out.name)}.replaced-*'))
         if out.exists():
@@ -2133,40 +2196,73 @@ def pipeline_files_stamp(folder):
     return h.hexdigest()
 
 
-def pipeline_bundle(files, bundle, bundle_id, logs):
+def pipeline_bundle_identity(bundle):
+    """Identities of all files in a verified pipeline bundle, including its seal."""
+    identities = {}
+    try:
+        if not stat.S_ISDIR(bundle.lstat().st_mode):
+            return None
+        pending = [bundle]
+        while pending:
+            for path in pending.pop().iterdir():
+                info = path.lstat()
+                name = path.relative_to(bundle).as_posix()
+                if stat.S_ISDIR(info.st_mode):
+                    identities[name] = None
+                    pending.append(path)
+                elif stat.S_ISREG(info.st_mode):
+                    identities[name] = file_identity(info)
+                else:
+                    return None
+    except OSError:
+        return None
+    if all(identities.get(name) for name in HELPER_SIGNATURE) and any(
+        identity and identity[2] and name.startswith('Contents/Resources/pipelines/pipelines-')
+        and name.endswith(('.metalarchive', '.mtl4a')) for name, identity in identities.items()
+    ):
+        return identities
+    return None
+
+
+def pipeline_bundle(files, bundle, bundle_id, logs, *, digests=None):
     """The Mac's pipeline archive (mac_pipelines; the files mac_pipeline_files wrote into `files`) as a signed bundle of its
     own at `bundle` in the work folder, like the shader data (shader_bundle), signed again only when an archive file
     changed. In the app's Resources it was sealed on every update: Ocarina of Time's 6.8 GB took 59 of its 69 s of
     signing and 10.5 s of every seal check, Tears of the Kingdom's 2.3 GB 25 s (2026-11-16,
     scratch/runs/2026-11/express-speed). The app reads it through build/pipelines (link_pipelines)."""
     stamp = bundle.with_name(bundle.name + '.json')
-    want = {'format': 1, 'files': pipeline_files_stamp(files)}
-    try:
-        have = json.loads(stamp.read_text()) if (bundle / 'Contents/_CodeSignature/CodeResources').is_file() else None
-    except (OSError, ValueError):
-        have = None
-    if have == want:
+    want = {'format': 2, 'files': digests if digests is not None else pipeline_files_stamp(files),
+            'bundle_id': bundle_id}
+    have = read_json_dict(stamp)
+    if have.get('inputs') == want and have.get('identity') and pipeline_bundle_identity(bundle) == have['identity']:
         return bundle
-    say('   the pipeline archive bundle is signed again (' + ('none in this work folder' if have is None else 'an archive file changed') + ')')
-    tmp = bundle.with_name(bundle.name + f'.partial-{os.getpid()}')
-    if tmp.exists():
-        remove_tree(tmp)
-    dest = tmp / 'Contents/Resources/pipelines'
-    dest.mkdir(parents=True)
-    for p in sorted(Path(files).iterdir()):
-        if p.is_file() and p.name.startswith('pipelines-'):
-            clone(p, dest / p.name)
-    import plistlib
-    (tmp / 'Contents/Info.plist').write_bytes(plistlib.dumps(dict(
-        CFBundleIdentifier=bundle_id, CFBundleName='Pipelines', CFBundlePackageType='BNDL',
-        CFBundleShortVersionString='1', CFBundleVersion='1')))
-    run(['codesign', '--force', '--sign', '-', tmp], logs / 'sign-pipelines.log')   # nested: not the app
-    run(['codesign', '--verify', '--strict', tmp], logs / 'verify-pipelines.log')
-    stamp.unlink(missing_ok=True)
-    if bundle.exists():
-        remove_tree(bundle)
-    tmp.rename(bundle)
-    stamp.write_text(json.dumps(want) + '\n')
+    say('   signing the pipeline archive bundle')
+    bundle.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix='.pipelines-', dir=bundle.parent))
+    tmp = stage / bundle.name
+    moves = _AppMoves()
+    try:
+        dest = tmp / 'Contents/Resources/pipelines'
+        dest.mkdir(parents=True)
+        names = sorted(digests) if digests is not None else sorted(p.name for p in files.glob('pipelines-*') if p.is_file())
+        for name in names:
+            clone(files / name, dest / name)
+        (tmp / 'Contents/Info.plist').write_bytes(plistlib.dumps(dict(
+            CFBundleIdentifier=bundle_id, CFBundleName='Pipelines', CFBundlePackageType='BNDL',
+            CFBundleShortVersionString='1', CFBundleVersion='1')))
+        run(['codesign', '--force', '--sign', '-', tmp], logs / 'sign-pipelines.log')   # nested: not the app
+        run(['codesign', '--verify', '--strict', tmp], logs / 'verify-pipelines.log')
+        identity = pipeline_bundle_identity(tmp)
+        if not identity:
+            raise BuildError(f'incomplete signed pipeline bundle: {tmp}')
+        with moves:
+            if bundle.exists() or bundle.is_symlink():
+                moves.move(bundle, stage / 'previous')
+            moves.move(tmp, bundle)
+            write_json_atomic(stamp, {'inputs': want, 'identity': identity})
+    finally:
+        if not moves.recovery_failed:
+            remove_tree(stage)
     return bundle
 
 
@@ -2530,53 +2626,108 @@ def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', gam
 PAR_SCHEMA = 6   # games/totk/third_party/d2r_gfx/gfx/nvn/totk_pipeline_archive.h PAR_SCHEMA
 
 
-def mac_pipeline_files(made, seed, arch, chain):
-    """The pipeline-archive mode's files (<name>.metalarchive + <name>.keys) into the app's build/pipelines (`seed`; the
-    app's seed until 2026-11-03, now in the shader data bundle, which they would change on every build) as the runtime
-    reads them (totk_pipeline_archive.h par_load_prebuilt): pipelines-<arch>-<name>.metalarchive, pipelines-<arch>.tsv
-    ("<key>\\t<name>") and pipelines-<arch>.json (schema, chain, arch). The last build's files go first. Returns how many
-    pipelines."""
-    seed.mkdir(parents=True, exist_ok=True)
-    for old in seed.glob('pipelines-*'):
-        old.unlink()
-    # Each key belongs to one file: the one the tool itself takes (totk_pipeline_archive_publish.h par_pub_scan: the key
-    # lists oldest first by modification time, then by name; a later file wins a key both list). A pipeline written again
-    # (par_stale) stays listed in its old file, which keeps its other keys; until 2026-11-15 the index listed such a key
-    # twice, the old file first by name, and the game takes a key's first row (par_load_prebuilt): it used the stale
-    # pipeline, which Metal refused (14 of a quick App's 124 mesh pipelines compiled again at every start).
-    # Ocarina of Time on the Mac also writes Metal 4 files (nvn_pso4.h: <made>/../pipelines-mtl4/<name>.mtl4a + .keys, GPU
-    # code only, up to 2,000 pipelines a file): named m4-<name> in the App (pipelines-<arch>-m4-<name>.mtl4a), which tells
-    # the runtime which API opens them. A key in both kinds goes to the newer file, as between two old files.
-    def kind(folder, ext, prefix):
-        return [(k, ext, prefix + k.stem) for k in (p.with_suffix('.keys') for p in folder.glob(f'*.{ext}')) if k.is_file()]
-    batches = sorted(kind(made, 'metalarchive', '') + kind(made.parent / 'pipelines-mtl4', 'mtl4a', 'm4-'),
-                     key=lambda b: (b[0].stat().st_mtime, b[2]))
-    owner = {}
-    for keys, _, name in batches:
-        for key in keys.read_text().split('\n'):
-            if key:
-                owner[key] = name
-    index = []
-    for keys, ext, name in batches:
-        mine = [key for key in keys.read_text().split('\n') if key and owner.get(key) == name]
-        if not mine:
-            continue   # every key it lists was written again later: the App does not carry it
-        mine = list(dict.fromkeys(mine))
-        clone(keys.with_suffix('.' + ext), seed / f'pipelines-{arch}-{name}.{ext}')
-        index += [f'{key}\t{name}' for key in mine]
-    if not index:
-        return 0
-    # #2070: the compute shaders this GPU's Metal compiler built only with their float adds lowered (nvn_float_rmw.h): the
-    # app takes the lowered form at once instead of crashing the compiler service on the native one at its first start.
+def mac_pipeline_files(made, seed, arch, chain, *, validate=None):
+    """Publish the selected archive files and index after validating the proposed result."""
+    batches = []
+    for folder, ext, prefix in ((made, 'metalarchive', ''), (made.parent / 'pipelines-mtl4', 'mtl4a', 'm4-')):
+        for archive in folder.glob(f'*.{ext}'):
+            keys = archive.with_suffix('.keys')
+            try:
+                modified = keys.stat().st_mtime_ns
+            except FileNotFoundError:
+                continue
+            name = prefix + archive.stem
+            batches.append((modified, name, archive, keys))
+    # A key belongs to the newest file that lists it, across both archive formats.
+    owners = {}
+    batches.sort()
+    batch_keys = []
+    for _, name, archive, keys in batches:
+        unique = dict.fromkeys(key for key in keys.read_text().split('\n') if key)
+        owners.update(dict.fromkeys(unique, name))
+        batch_keys.append((name, archive, unique))
+    archives, index = {}, []
+    for name, archive, keys in batch_keys:
+        rows = [f'{key}\t{name}' for key in keys if owners[key] == name]
+        if rows:
+            archives[f'pipelines-{arch}-{name}{archive.suffix}'] = archive
+            index.extend(rows)
+    generated = {}
     lowered = made / 'float-rmw-lowered.txt'
     keys = sorted({c[1] for c in (line.split('\t') for line in lowered.read_text().splitlines()) if len(c) == 2 and c[0] == arch and c[1]}
                   ) if lowered.is_file() else []
-    if keys:
-        (seed / f'pipelines-{arch}-lowered.txt').write_text('\n'.join(keys) + '\n')
-    (seed / f'pipelines-{arch}.tsv').write_text('\n'.join(index) + '\n')
-    (seed / f'pipelines-{arch}.json').write_text(json.dumps({'schema': PAR_SCHEMA, 'chain': chain, 'arch': arch,
-                                                             'pipelines': len(index)}, indent=1) + '\n')
+    if index:
+        generated[f'pipelines-{arch}.tsv'] = ('\n'.join(index) + '\n').encode()
+        generated[f'pipelines-{arch}.json'] = (json.dumps({
+            'schema': PAR_SCHEMA, 'chain': chain, 'arch': arch, 'pipelines': len(index),
+        }, indent=1) + '\n').encode()
+        if keys:
+            generated[f'pipelines-{arch}-lowered.txt'] = ('\n'.join(keys) + '\n').encode()
+    seed.mkdir(parents=True, exist_ok=True)
+    with (seed.parent / f'.{seed.name}.publish.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _publish_pipeline_files(seed, archives, generated, owners, validate)
     return len(index)
+
+
+def _publish_pipeline_files(seed, archives, generated, owners, validate):
+    sidecar = '.archive-sources.json'
+    known = verification_records(seed / sidecar)
+    stage = Path(tempfile.mkdtemp(prefix=f'.{seed.name}.publish-', dir=seed.parent))
+    new, before = stage / 'new', stage / 'before'
+    new.mkdir()
+    before.mkdir()
+    moves = _AppMoves()
+    try:
+        records, digests = {}, {}
+        for name, source in archives.items():
+            target = seed / name
+            source_info = source.lstat()
+            if not stat.S_ISREG(source_info.st_mode) or not source_info.st_size:
+                raise BuildError(f'invalid pipeline archive: {source}')
+            source_id = file_identity(source_info)
+            previous = known.get(name, [])
+            pinned = previous[2] if isinstance(previous, list) and len(previous) == 3 else None
+            digest = pinned if pinned and previous[0] == source_id else sha256(source)
+            try:
+                target_info = target.lstat()
+            except FileNotFoundError:
+                target_info = None
+            target_id = file_identity(target_info) if target_info and stat.S_ISREG(target_info.st_mode) else None
+            target_digest = (pinned if pinned and target_id == previous[1] else sha256(target)) if target_id else None
+            if target_digest != digest:
+                staged = new / name
+                clone(source, staged)
+                if sha256(staged) != digest:
+                    raise BuildError(f'pipeline archive changed during publication: {source}')
+            records[name] = [source_id, target_id, digest]
+            digests[name] = digest
+        digests.update((name, hashlib.sha256(content).hexdigest()) for name, content in generated.items())
+        if validate is not None:
+            generated.update(validate(owners, digests))
+        # A rename can update a file's ctime. Capture the new identity once the
+        # transaction is in place, so the next run can reuse the verified digest.
+        for name, content in generated.items():
+            target = seed / name
+            if target.is_symlink() or not target.is_file() or target.read_bytes() != content:
+                (new / name).write_bytes(content)
+        wanted = set(archives) | set(generated)
+        obsolete = sorted(path.name for path in seed.glob('pipelines-*') if path.name not in wanted)
+        staged_names = sorted(path.name for path in new.iterdir())
+        with moves:
+            for name in (*staged_names, *obsolete):
+                old = seed / name
+                if old.exists() or old.is_symlink():
+                    moves.move(old, before / name)
+                if (new / name).exists():
+                    moves.move(new / name, old)
+            for name in set(staged_names) & archives.keys():
+                records[name][1] = file_identity((seed / name).lstat())
+            if known != records:
+                write_json_atomic(seed / sidecar, {'schema': 1, 'files': records})
+    finally:
+        if not moves.recovery_failed:
+            remove_tree(stage)
 
 
 def mac_pipelines(tree, res, version, logs, installed=None):

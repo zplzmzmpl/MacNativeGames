@@ -646,6 +646,7 @@ int runtime_app_mode(void){return 0;}
 #endif
 int main(int argc,char **argv) {
 #if !TARGET_OS_IPHONE
+ if(argc==2&&!strcmp(argv[1],"--pipeline-host-identity"))return mtl_pipeline_host_identity();
  if(runtime_app_mode()){char **boot=NULL;int r=runtime_app_launch(argc,argv,&boot);if(r>=0)return r;argc=3;argv=boot;runtime_input_file_start();}
 #endif
  need(argc==3||(argc>3&&!strcmp(argv[2],"pipeline-archive"))||((argc==4||argc==5)&&!strcmp(argv[2],"seed-shaders")),"usage: totk-native rewritten-dir probe|boot (pipeline-archive <list>... | seed-shaders <corpus> [<shader list>])");

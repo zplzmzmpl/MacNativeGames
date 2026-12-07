@@ -16,12 +16,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
-from build_app import METAL_FLAGS as BASE_METAL_FLAGS, metal_compiler   # noqa: E402
+from build_app import (METAL_FLAGS as BASE_METAL_FLAGS, file_identity, metal_compiler,
+                       verification_records, write_json_atomic)   # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'dev'))
 from game_slot import GameSlot
 
@@ -40,10 +42,6 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-# libraries-verified.json: each library's device, inode, size and modification time with the digest it was checked with.
-# A library still that file keeps the digest instead of being read again (user 2026-11-11 "极速更新": reading 42,891
-# sources and every library took 2 minutes of each update that compiled none). The change time is not compared: packing
-# links the libraries into the app's shader data bundle, which changes their inodes'.
 def lib_identity(path):
     s = path.stat()
     return [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns]
@@ -69,14 +67,6 @@ def seed_record(seed):
     items = list(files.items())
     with concurrent.futures.ThreadPoolExecutor(min(16, (os.cpu_count() or 4) * 2)) as pool:
         return {name: sha for (name, _), sha in zip(items, pool.map(same, items, chunksize=512)) if sha}
-
-
-def recorded_libraries(out):
-    try:
-        record = json.loads((out/'libraries-verified.json').read_text())
-        return record['files'] if record.get('schema') == 1 and isinstance(record.get('files'), dict) else {}
-    except (OSError, ValueError, KeyError):
-        return {}
 
 
 def main():
@@ -121,28 +111,35 @@ def main():
     # library not recorded as unchanged, are hashed on all cores (one thread took minutes per build).
     seed_known = {}
     for cache in a.cache:
-        seed_known.update(seed_record(cache))
-    lib_record = recorded_libraries(a.out)
+        seed_known.update((cache/name, sha) for name, sha in seed_record(cache).items())
+    verification = a.out/'libraries-verified.json'
+    lib_record = verification_records(verification)
     read = [0, 0]
+
+    def check_library(name, expected):
+        path = a.out/name
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        entry = file_identity(info) + [expected]
+        if lib_record.get(name) == entry:
+            return entry
+        read[1] += 1
+        return entry if digest(path) == expected else None
+
     with concurrent.futures.ThreadPoolExecutor(min(16, (os.cpu_count() or 4) * 2)) as pool:
         def source_digest(src):
-            if seed_known.get(src.name) and src.parent.resolve() in {c.resolve() for c in a.cache}:
-                return seed_known[src.name]
+            if src in seed_known:
+                return seed_known[src]
             read[0] += 1
             return digest(src)
         source_digests = list(pool.map(source_digest, sources))
         def lib_ok(sha):
-            lib = a.out/f'{sha}.metallib'
-            if not (lib.is_file() and lib.name in known):
-                return False
-            entry = lib_record.get(lib.name)
-            try:
-                if isinstance(entry, list) and len(entry) == 5 and entry[:4] == lib_identity(lib) and entry[4] == known[lib.name]:
-                    return True
-            except OSError:
-                return False
-            read[1] += 1
-            return digest(lib) == known[lib.name]
+            name = sha + '.metallib'
+            return check_library(name, known[name]) if name in known else None
         unique = sorted(set(source_digests))
         lib_states = dict(zip(unique, pool.map(lib_ok, unique)))
     for src, sha in zip(sources, source_digests):
@@ -192,46 +189,30 @@ def main():
     print(f'{len(todo) - len(failed)} compiled, {len(failed)} failed' + (f' (incomplete; {log})' if failed else ''))
     # Preserve verified successes even when another shader failed; a retry only
     # compiles the missing/changed outputs. Incomplete manifests cannot be packed.
-    # The manifest's digests. A library lib_ok checked above (against libraries-verified.json or by its digest) and not
-    # compiled now keeps the digest it was checked with; only the ones compiled now are read, on all cores. Until
-    # 2026-11-16 every library was read again here, one thread, also when none was compiled (most of this step's 41 s).
-    def library_digest(sha):
-        lib = a.out/(sha + '.metallib')
-        if not lib.is_file():
-            return None
-        if sha not in made and lib_states.get(sha):
-            return known[lib.name]
-        return digest(lib)
-    present = sorted(set(source_hashes.values()))
-    # Keep previously verified binding variants too. Runtime lookup requires the
-    # exact MSL hash, so unrelated libraries cannot be selected by a shader. One still the file libraries-verified.json
-    # recorded keeps its digest without being read (as lib_ok does).
-    def variant_digest(item):
-        name, expected = item
+    records = {sha + '.metallib': entry for sha, entry in lib_states.items() if entry}
+
+    def new_library(name):
         library = a.out/name
-        if not library.is_file():
-            return None
-        entry = lib_record.get(name)
-        try:
-            if isinstance(entry, list) and len(entry) == 5 and entry[:4] == lib_identity(library) and entry[4] == expected:
-                return expected
-        except OSError:
-            return None
-        return expected if digest(library) == expected else None
+        return file_identity(library.stat()) + [digest(library)]
+
+    # Runtime lookup also uses previously collected binding variants by MSL hash.
+    names = {sha + '.metallib' for sha in lib_states}
+    variants = [(name, expected) for name, expected in known.items()
+                if name not in names and Path(name).name == name and name.endswith('.metallib')]
+    compiled = sorted(sha + '.metallib' for sha in made)
     with concurrent.futures.ThreadPoolExecutor(min(16, (os.cpu_count() or 4) * 2)) as pool:
-        files = {sha + '.metallib': d for sha, d in zip(present, pool.map(library_digest, present, chunksize=256)) if d}
-        others = [(name, expected) for name, expected in known.items()
-                  if name not in files and Path(name).name == name and name.endswith('.metallib')]
-        files.update({name: d for (name, _), d in zip(others, pool.map(variant_digest, others, chunksize=256)) if d})
+        records.update(zip(compiled, pool.map(new_library, compiled)))
+        records.update((name, entry) for (name, _), entry in
+                       zip(variants, pool.map(lambda item: check_library(*item), variants)) if entry)
+    files = {name: entry[-1] for name, entry in sorted(records.items())}
     report = dict(schema=1, compiler=identity, complete=not failed, subset=bool(a.only), sources=source_hashes, files=files,
                   parser_depths={k: v for k, v in parser_depths.items() if k in files},
                   preparation_sha256=digest(Path(__file__).resolve()))
     partial = manifest.with_suffix('.partial')
     partial.write_text(json.dumps(report, indent=2) + '\n')
     partial.replace(manifest)
-    record = dict(schema=1, files={name: lib_identity(a.out/name) + [sha] for name, sha in sorted(files.items())})
-    (a.out/'libraries-verified.json.tmp').write_text(json.dumps(record, separators=(',', ':')))
-    (a.out/'libraries-verified.json.tmp').replace(a.out/'libraries-verified.json')
+    if records != lib_record:
+        write_json_atomic(verification, dict(schema=1, files=records))
     sys.exit(1 if failed else 0)
 
 

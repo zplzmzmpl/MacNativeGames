@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 GAME = ROOT / 'games/oot'
@@ -106,6 +107,18 @@ class PipelineBundle(unittest.TestCase):
             build_app.keep_game_data(new, installed, verify=lambda app: False)
         self.assertTrue((installed / 'Contents/Helpers/Pipelines-oot.bundle/Contents/Resources/pipelines/pipelines-a.metalarchive').is_file())
 
+    def test_install_checks_once_when_only_the_pipeline_bundle_is_kept(self):
+        installed = self.base / 'Installed.app'
+        old = bundle(installed / 'Contents/Helpers/Pipelines-oot.bundle', b'archive')
+        archive = old / 'Contents/Resources/pipelines/pipelines-a.metalarchive'
+        identity = build_app.file_identity(archive.stat())
+        new = self.base / 'New.app'
+        self.build.place_helper(old, new, installed)
+        verify = mock.Mock(return_value=True)
+        build_app.install_app(new, installed, verify=verify, remove=mock.Mock())
+        verify.assert_called_once_with(new)
+        self.assertEqual(build_app.file_identity(archive.stat()), identity)
+
     def test_the_record_is_read_beside_the_lists(self):
         build = self.base / 'App/build'
         build.mkdir(parents=True)
@@ -118,16 +131,169 @@ class PipelineBundle(unittest.TestCase):
             self.build.check_archive_lists(build)
 
 
+class ArchivePublication(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        self.made = self.base / 'cache/pipelines'
+        self.made.mkdir(parents=True)
+        modern = self.made.with_name('pipelines-mtl4')
+        modern.mkdir()
+        self.old = self.made / 'a.metalarchive'
+        self.new = modern / 'b.mtl4a'
+        self.target = self.base / 'published'
+        for i, (archive, keys) in enumerate(((self.old, 'shared\nold\nold\n'), (self.new, 'shared\nnew\n')), 1):
+            archive.write_bytes(b'archive-' + bytes([i]))
+            keyfile = archive.with_suffix('.keys')
+            keyfile.write_text(keys)
+            os.utime(keyfile, ns=(i * 10**9, i * 10**9))
+
+    def publish(self, validate=None):
+        return build_app.mac_pipeline_files(self.made, self.target, 'arch', 'chain', validate=validate)
+
+    def snapshot(self):
+        return {path.name: (path.stat().st_ino, path.stat().st_mtime_ns, path.read_bytes())
+                for path in self.target.iterdir() if path.name != '.archive-sources.json'}
+
+    def test_newest_key_wins_and_unchanged_files_are_not_replaced(self):
+        reads = []
+        original = Path.read_text
+
+        def read(path, *args, **kwargs):
+            reads.append(path.name)
+            return original(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'read_text', read):
+            self.assertEqual(self.publish(), 3)
+        self.assertCountEqual(reads, ['a.keys', 'b.keys'])
+        self.assertEqual((self.target / 'pipelines-arch.tsv').read_text(), 'old\ta\nshared\tm4-b\nnew\tm4-b\n')
+        before = self.snapshot()
+        with mock.patch.object(build_app, 'clone') as clone, mock.patch.object(build_app, 'sha256') as digest:
+            self.publish()
+        clone.assert_not_called()
+        digest.assert_not_called()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_only_the_changed_archive_is_replaced(self):
+        self.publish()
+        before = self.snapshot()
+        info = self.new.stat()
+        self.new.write_bytes(b'archive-X')
+        os.utime(self.new, ns=(info.st_atime_ns, info.st_mtime_ns))
+        self.publish()
+        after = self.snapshot()
+        self.assertEqual(after.pop('pipelines-arch-m4-b.mtl4a')[2], b'archive-X')
+        before.pop('pipelines-arch-m4-b.mtl4a')
+        self.assertEqual(after, before)
+
+    def test_rejected_and_interrupted_publications_leave_the_old_package_intact(self):
+        self.publish(lambda owners, digests: {'compute-manifest.json': b'previous'})
+        before = self.snapshot()
+        self.new.write_bytes(b'changed')
+        self.new.with_suffix('.keys').write_text('shared\nnew\nmore\n')
+        with self.assertRaisesRegex(ValueError, 'coverage'):
+            self.publish(mock.Mock(side_effect=ValueError('coverage')))
+        self.assertEqual(self.snapshot(), before)
+
+        move = build_app._AppMoves.move
+
+        def interrupted(moves, source, destination):
+            if source.parent.name == 'new' and source.suffix == '.tsv':
+                raise OSError('interrupted')
+            return move(moves, source, destination)
+
+        with mock.patch.object(build_app._AppMoves, 'move', interrupted):
+            with self.assertRaisesRegex(OSError, 'interrupted'):
+                self.publish(lambda owners, digests: {'compute-manifest.json': b'changed'})
+        self.assertEqual(self.snapshot(), before)
+
+
+class VerifiedPipelineReuse(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.game = load_build()
+        self.work, self.tree, self.out = root / 'work', root / 'work/oot', root / 'Game.app'
+        runtime = self.work / 'build/oot-native'
+        runtime.parent.mkdir(parents=True)
+        runtime.write_bytes(b'runtime')
+        self.runtime = runtime
+        build = self.tree / 'build'
+        self.manifest = build / 'pipelines/compute-manifest.json'
+        self.manifest.parent.mkdir(parents=True)
+        self.manifest.write_text('{}\n')
+        self.receipt = build / 'compute-pipelines/verified-package.json'
+        self.receipt.parent.mkdir()
+        self.lists = [build / 'pso_title.tsv', build / 'pso_manifest.tsv']
+        self.proofs = [build / 'c1_bounded.tsv', build / 'pool_sources.tsv']
+        for path in self.lists + self.proofs:
+            path.write_text('baseline\n')
+        self.installed = bundle(self.out / 'Contents/Helpers/Pipelines-oot.bundle', b'archive')
+        self.archive = self.installed / 'Contents/Resources/pipelines/pipelines-a.metalarchive'
+        self.host = dict(arch='arch', gpu='Apple GPU', os='macOS build', schema=6, registry_id=1)
+        self.shader = dict(chain='chain', seed_manifest_sha256='seed', libraries_manifest_sha256='libs')
+        with mock.patch.object(self.game, 'pipeline_host_identity', return_value=self.host):
+            inputs = self.game.pipeline_inputs(self.work, self.tree, self.game.read_warm_lists(self.lists), self.shader, 'shared')
+        inputs['pipeline_proofs'] = {path.name: self.game.sha(path) for path in self.proofs}
+        record = dict(inputs=inputs, manifest_sha256=self.game.sha(self.manifest),
+                      app=str(self.out.resolve()), installed_identity=build_app.pipeline_bundle_identity(self.installed))
+        build_app.write_json_atomic(self.receipt, record)
+
+    def prepare(self):
+        with mock.patch.object(self.game, 'pipeline_host_identity', return_value=self.host):
+            return self.game.prepare_pipeline_package(self.work, self.tree, self.out, self.lists, 'full',
+                                                      self.shader, 'shared', *self.proofs)
+
+    def assert_rechecks(self):
+        with mock.patch.object(self.game, 'compute_pipeline_archive', side_effect=RuntimeError('native recheck')):
+            with self.assertRaisesRegex(RuntimeError, 'native recheck'):
+                self.prepare()
+
+    def test_exact_inputs_reuse_the_installed_bundle_without_recheck_or_sign(self):
+        with mock.patch.object(self.game, 'compute_pipeline_archive') as reviewer, \
+                mock.patch.object(self.game, 'pipeline_bundle') as signer:
+            prepared = self.prepare()
+        self.assertEqual(prepared.bundle, self.installed)
+        self.assertTrue(prepared.keep_installed)
+        reviewer.assert_not_called()
+        signer.assert_not_called()
+
+    def test_changes_to_host_runtime_shader_and_resolved_list_trigger_recheck(self):
+        for name, value in (('arch', 'other'), ('gpu', 'other GPU'), ('os', 'other build'), ('schema', 7), ('registry_id', 2)):
+            with self.subTest(field=name), mock.patch.dict(self.host, {name: value}):
+                self.assert_rechecks()
+        for path in [self.runtime, *self.lists]:
+            with self.subTest(path=path.name):
+                previous = path.read_bytes()
+                path.write_bytes(previous + b'changed')
+                self.assert_rechecks()
+                path.write_bytes(previous)
+        for name in ('seed_manifest_sha256', 'libraries_manifest_sha256'):
+            with self.subTest(manifest=name), mock.patch.dict(self.shader, {name: 'changed'}):
+                self.assert_rechecks()
+
+    def test_same_size_damage_and_missing_files_trigger_recheck(self):
+        info = self.archive.stat()
+        self.archive.write_bytes(b'changed')
+        os.utime(self.archive, ns=(info.st_atime_ns, info.st_mtime_ns))
+        self.assert_rechecks()
+        self.archive.unlink()
+        self.assert_rechecks()
+
+
 class PackageAppWiring(unittest.TestCase):
     body = (GAME / 'build.py').read_text()
-    package = body[body.index('def package_app'):body.index('\ndef ', body.index('def package_app') + 1)]
+    start = body.index('def _package_app')
+    package = body[start:body.index('\ndef ', start + 1)]
 
     def test_the_archive_is_a_bundle_read_through_build_pipelines(self):
-        self.assertIn('piped=pipeline_bundle(tree,pipelines,suffix) if pipelines else None', self.package)
-        self.assertIn('kept=place_helper(piped,temporary,out)', self.package)
+        self.assertIn('piped=pipelines.bundle', self.package)
+        self.assertIn('kept=place_helper(piped,temporary,out if pipelines.keep_installed else None)', self.package)
         self.assertIn("link=data/'build/pipelines'", self.package)
         self.assertIn("/'Contents/Resources/pipelines',link.parent))", self.package)
-        self.assertIn("clone_file(pipelines/'compute-manifest.json',data/'build/compute-manifest.json')", self.package)
+        self.assertIn("clone_file(pipelines.manifest,data/'build/compute-manifest.json')", self.package)
         self.assertNotIn("shutil.copytree(pipelines,data/'build/pipelines'", self.package)
 
     def test_the_shader_data_goes_in_by_signature_when_unchanged(self):
@@ -137,7 +303,7 @@ class PackageAppWiring(unittest.TestCase):
 
     def test_the_seal_is_checked_once_by_install_app(self):
         tail = self.package[self.package.index('build_app.sign_app(temporary'):]
-        self.assertNotIn("'codesign','--verify'", tail[:tail.index('install_app(temporary,out)')])
+        self.assertNotIn("'codesign','--verify'", tail[:tail.index('install_app(temporary,out,verify=verify)')])
 
     def test_every_part_is_timed(self):
         for part in ('pipeline archive', 'shader data and pipeline bundles', 'App assembled', 'signed', 'installed, its seal checked'):

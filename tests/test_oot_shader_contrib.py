@@ -42,7 +42,7 @@ class Packaging(unittest.TestCase):
     source = (OOT / 'build.py').read_text()
 
     def test_lists_go_beside_the_shader_map(self):
-        body = function(self.source, 'def package_app')
+        body = function(self.source, 'def _package_app')
         shader_map = body.index("clone_file(tree/'build/shader-map.tsv',data/'build/shader-map.tsv')")
         self.assertLess(shader_map, body.index("clone_file(manifest,data/'build/pso_manifest.tsv')"))
         self.assertIn("clone_file(title,data/'build/pso_title.tsv')", body)
@@ -52,9 +52,11 @@ class Packaging(unittest.TestCase):
     def test_the_pipeline_archive_takes_the_apps_lists(self):
         # 2026-11-11: a fast update kept the seed's lists of 11-09 (2,957 render rows) for the archive while the App's
         # build/ lists, resolved from the current shared list, had 7,516: 4,559 listed pipelines were built at first start.
-        body = function(self.source, 'def package_app')
+        body = function(self.source, 'def _package_app')
         resolved = body.index("lists=resolve_lists(tree,tree/f'build/warm-lists{suffix}',")   # a title build's own (shader_dirs)
-        self.assertLess(resolved, body.index('compute_pipeline_archive(work,tree,lists,mode)'))
+        self.assertLess(resolved, body.index('prepare_pipeline_package(work,tree,out,lists,mode,'))
+        self.assertIn('compute_pipeline_archive(work,tree,lists,mode,warm=warm,inputs=inputs)',
+                      function(self.source, 'def prepare_pipeline_package'))
         archive = function(self.source, 'def compute_pipeline_archive')
         self.assertNotIn("seed/'pso_manifest.tsv'", archive)
         self.assertNotIn("seed/'pso_title.tsv'", archive)
@@ -64,7 +66,7 @@ class Packaging(unittest.TestCase):
 
     def test_the_app_has_the_games_icon(self):
         # build/AppIcon.icns was made but never put in the app (2026-11-10: the desktop app had no icon)
-        body = function(self.source, 'def package_app')
+        body = function(self.source, 'def _package_app')
         self.assertIn("clone_file(icon,res/'AppIcon.icns')", body)
         self.assertIn("info['CFBundleIconFile']='AppIcon'", body)
 

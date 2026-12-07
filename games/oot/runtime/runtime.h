@@ -29,6 +29,7 @@ void runtime_hle_stack_init(uint64_t tsd_offset);
 /* Run a matching GPU probe and return 1, or return 0 for an unrecognized mode. */
 int runtime_gpu_path_probe(const char *name);
 int mtl_pipeline_archive_tool(int argc, char **argv);   // Mac only (nvn_mtl.m): the device's pipeline archive for packaging
+int mtl_pipeline_host_identity(void);
 void runtime_audio_probe(void);
 void runtime_audio_output_restart(int recreate);   /* audio_mixer.c: start the outputs again after an audio session interruption (iOS) */
 void *runtime_hle_wrap(void *fn);
