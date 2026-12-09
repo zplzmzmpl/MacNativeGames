@@ -14,7 +14,7 @@
 
 ## 构建本机版 Launcher
 
-本 fork 的 SwiftUI 界面源码在 [`tools/builder_app`](tools/builder_app)。要更新本机版，准备一个可运行的 `/Applications/MNG Launcher.app` 作为资源模板。构建会编译 Launcher 界面和《时之笛》运行时，并复用模板的 Python、离线依赖和界面资源。需要 Apple Silicon、完整 Xcode、`uv` 和 Python 3.14。构建从 Git 提交取源码，请先提交要打包的改动。
+本 fork 的 SwiftUI 界面源码在 [`tools/builder_app`](tools/builder_app)。要更新本机版，准备一个可运行的 `/Applications/MNG Launcher.app` 作为资源模板。构建会编译 Launcher 界面，并复用模板的 Python、离线依赖和界面资源。上一版的运行时和配套工具仅在构建输入、二进制 SHA-256 和签名校验均通过时复用。首次使用这套流程时会重编一次，为下一版生成构建输入指纹。需要 Apple Silicon、完整 Xcode、`uv` 和 Python 3.14。构建从 Git 提交取源码，请先提交要打包的改动。
 
 在仓库根目录执行以下命令。所有构建文件都放在同一个临时目录中。
 
@@ -24,13 +24,22 @@
 output=$(mktemp -d "$PWD/.launcher-build.XXXXXX")
 commit=$(git rev-parse HEAD)
 app="$output/MNG Launcher.app"
-mkdir "$output/source" "$output/temp" "$output/offline"
+template="/Applications/MNG Launcher.app"
+mkdir "$output/source" "$output/temp" "$output/offline" "$output/previous"
 export TMPDIR="$output/temp" UV_CACHE_DIR="$output/uv-cache"
 export MNG_DEPS_CACHE="$output/deps-cache" PYTHONDONTWRITEBYTECODE=1
 uv venv --python 3.14 "$output/.venv"
-ditto "/Applications/MNG Launcher.app" "$app"
+ditto "$template" "$app"
 resources="$app/Contents/Resources"
 info="$app/Contents/Info.plist"
+
+if codesign --verify --strict "$template" &&
+  previous_commit=$(/usr/libexec/PlistBuddy -c 'Print MNGSourceCommit' "$info") &&
+  previous_sha=$(/usr/libexec/PlistBuddy -c 'Print MNGSourceArchiveSHA256' "$info") &&
+  printf '%s  %s\n' "$previous_sha" "$resources/source.tar.gz" | shasum -a 256 -c - &&
+  tar -xzf "$resources/source.tar.gz" -C "$output/previous" .prebuilt; then
+  printf '%s\n' "$previous_commit" > "$output/previous/.mng-source-commit"
+fi
 
 uv run --python "$output/.venv/bin/python" python -B tools/launcher_source.py \
   pathspecs "$commit" > "$output/pathspecs"
@@ -86,7 +95,8 @@ tar --disable-copyfile -cf "$resources/offline.tar" -C "$output/offline" offline
 (
   cd "$output/source"
   MNG_OFFLINE_STORE="$output/offline/offline" uv run --offline \
-    --python "$output/.venv/bin/python" python -B tools/prebuilt.py build "$output/source"
+    --python "$output/.venv/bin/python" python -B tools/prebuilt.py build "$output/source" \
+    --reuse-from "$output/previous"
 )
 tar --disable-copyfile --exclude='./.mng-source-commit' \
   -czf "$resources/source.tar.gz" -C "$output/source" .

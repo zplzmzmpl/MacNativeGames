@@ -350,6 +350,26 @@ static unsigned cache_size_index(uint64_t *out,int index) {(void)index;return ca
 /* TOTK_FS_LOG=1: log every RomFS open with the time since start (shows how far the game gets without a picture). */
 static void fs_log(const char *what,const char *path){static int on=-1;static uint64_t t0;if(on<0){on=getenv("TOTK_FS_LOG")!=NULL;t0=runtime_now_ns();}if(on)fprintf(stderr,"[totk-fs] %8.3f %s %s\n",(runtime_now_ns()-t0)/1e9,what,path);}
 void runtime_fs_log(const char *what,const char *path){fs_log(what,path);}
+/* Check the effective .zs resource once per run. A bad header can cause endless reopen attempts (#2386, #2420). */
+static void zs_check(uint64_t i,const char *path,int fd,uint64_t size) {
+ size_t n=strlen(path);if(n<3||strcmp(path+n-3,".zs"))return;
+ static uint8_t *seen;
+ static uint64_t nseen;
+ pthread_mutex_lock(&lock);
+ if(!seen){nseen=file_count+nadded;seen=calloc((size_t)((nseen+7)/8),1);}
+ int first=seen&&i<nseen&&!(seen[i/8]&(1u<<(i%8)));
+ if(first)seen[i/8]|=(uint8_t)(1u<<(i%8));
+ pthread_mutex_unlock(&lock);
+ if(!first||size<4)return;
+
+ uint8_t head[4];
+ if(fd>=0){if(src_pread(fd,head,sizeof head,0)!=sizeof head)return;}
+ else if(image_map){memcpy(head,image_map+entry(i).offset,sizeof head);}
+ else if(src_pread(image_fd,head,sizeof head,(off_t)entry(i).offset)!=sizeof head)return;
+ if(head[0]==0x28&&head[1]==0xb5&&head[2]==0x2f&&head[3]==0xfd)return;
+ fprintf(stderr,"[oot-fs] RomFS: %s has an invalid zstd header (%02x %02x %02x %02x, expected 28 b5 2f fd). "
+  "Check the mod file or dump the game again (issues #2386, #2420).\n",path,head[0],head[1],head[2],head[3]);
+}
 unsigned runtime_romfs_open(uint64_t *out,const char *path,int mode) {
  fs_log("rom",path?path:"(null)");
  if(!out||mode!=1)return UNSUPPORTED;const char *p=rom_path(path);if(!p)return NOT_FOUND;uint64_t i=file_index(p);if(i==UINT64_MAX)return NOT_FOUND;
@@ -358,6 +378,7 @@ unsigned runtime_romfs_open(uint64_t *out,const char *path,int mode) {
   fs_log("overlay",o->path);
   if(fd<0||fstat(fd,&st)!=0||(uint64_t)st.st_size!=o->size||st.st_dev!=o->dev||st.st_ino!=o->ino||st.st_mtimespec.tv_sec!=o->mtime.tv_sec||st.st_mtimespec.tv_nsec!=o->mtime.tv_nsec){
    fprintf(stderr,"[totk] RomFS overlay: %s is missing or changed since the start check\n",o->path);runtime_fail("RomFS overlay file changed while the game ran (restart the game)");}}
+ zs_check(i,p,fd,ov?overlays[ov-1].size:entry(i).size);
  pthread_mutex_lock(&lock);for(unsigned j=1;j<NH;j++)if(!handles[j]){handles[j]=i+1;handle_ovl[j]=ov;handle_fd[j]=fd;*out=0x100000000ULL+j;pthread_mutex_unlock(&lock);return 0;}pthread_mutex_unlock(&lock);runtime_fail("file handle table full");return INVALID;
 }
 static int handle_entry(uint64_t h,Entry *e) {if(h<=0x100000000ULL||h>=0x100000000ULL+NH)return 0;pthread_mutex_lock(&lock);uint64_t i=handles[h-0x100000000ULL];pthread_mutex_unlock(&lock);if(!i)return 0;*e=i-1<file_count?entry(i-1):(Entry){0};return 1;}   /* an added file's bytes are all in its overlay */
