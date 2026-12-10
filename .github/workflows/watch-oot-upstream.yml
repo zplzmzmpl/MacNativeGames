@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Report matches without creating an issue or advancing the scan cursor
+        description: Report shader list changes without creating an issue or advancing the scan cursor
         type: boolean
         default: false
 
@@ -37,5 +37,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Check upstream and notify the fork owner
+      - name: Check the upstream Ocarina shader list and notify the fork owner
         run: python3 -B .github/scripts/watch_oot_upstream.py

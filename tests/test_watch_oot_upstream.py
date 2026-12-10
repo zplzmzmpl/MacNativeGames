@@ -55,8 +55,6 @@ class WatchFixture(unittest.TestCase):
             monitor.COLLECTOR: COLLECTOR, SLOT: SLOT_SOURCE, TEST: 'def test_oot(): ...\n',
             SHADERS: 'V\told\n', 'games/oot/runtime/cloud_save.m': 'static int sync;\n',
         })
-        self.sources = monitor.runtime_sources(ROOT)
-        self.assertIn(SLOT, self.sources)
 
     def commit(self, files):
         for name, text in files.items():
@@ -69,10 +67,11 @@ class WatchFixture(unittest.TestCase):
 
     def run_watch(self, dry_run=False):
         summary = []
-        monitor.watch(self.repo, 'owner', self.baseline, self.sources, summary.append, dry_run)
+        with patch.object(monitor, 'classify', side_effect=AssertionError('Monitor called the desktop classifier')):
+            monitor.watch(self.repo, 'owner', self.baseline, summary.append, dry_run)
         return '\n'.join(summary)
 
-    def test_issue_11_and_10_evidence_and_dry_run(self):
+    def test_shader_list_only_and_dry_run(self):
         registration = self.commit({
             monitor.COLLECTOR: COLLECTOR.replace("'Ocarina of Time'}", "'Ocarina of Time', 'fefw': 'FEFW'}")
                                        .replace("'oot/scripts/shader_list.py'}", "'oot/scripts/shader_list.py', 'fefw': 'own.py'}"),
@@ -83,15 +82,24 @@ class WatchFixture(unittest.TestCase):
                                       '!strcmp(name, "OcarinaOfTime") || !strcmp(name, "FortunesWeave")'),
             'tools/builder/games.py': "GAMES = ['oot', 'fefw']\n",
         })
-        shader = self.commit({SHADERS: 'V\told\nV\tnew\n'})
+        shader = self.commit({SHADERS: 'V\told\nV\tnew\n', 'games/totk/assets/shader_list.tsv': 'V\tother\n'})
         save = self.commit({'games/oot/runtime/cloud_save.m': 'static int sync_root;\n'})
 
+        sources = monitor.runtime_sources(ROOT)
+        self.assertIn(SLOT, sources)
+        legacy = {sha: monitor.classify(self.repo, sha, sources) for sha in (registration, test_only, shared, shader, save)}
+        self.assertEqual(legacy[registration].review[monitor.COLLECTOR], '《时之笛》登记和收集逻辑一致')
+        self.assertIn(TEST, legacy[test_only].review)
+        self.assertIn('tools/builder/games.py', legacy[shared].review)
+        self.assertIn(SLOT, legacy[shared].alerts)
+        self.assertIn(SHADERS, legacy[shader].alerts)
+        self.assertIn('games/oot/runtime/cloud_save.m', legacy[save].alerts)
+
         summary = self.run_watch(dry_run=True)
-        for sha in (registration, test_only, shared, shader, save):
-            self.assertIn(sha, summary)
-        self.assertIn('《时之笛》登记和收集逻辑一致', summary)
-        self.assertIn(TEST, summary)
-        self.assertIn('tools/builder/games.py', summary)
+        self.assertIn(SHADERS, summary)
+        self.assertIn(f'/commit/{shader}', summary)
+        for sha in (registration, test_only, shared, save):
+            self.assertNotIn(f'/commit/{sha}', summary)
         self.repo.publish.assert_not_called()
         self.assertEqual(self.repo.read_cursor(), (None, None))
 
@@ -99,25 +107,27 @@ class WatchFixture(unittest.TestCase):
         self.repo.publish.assert_called_once()
         tip, owner, body = self.repo.publish.call_args.args
         self.assertEqual((tip, owner), (save, 'owner'))
-        for sha in (shared, shader, save):
-            self.assertIn(f'/commit/{sha}', body)
-        for sha in (registration, test_only):
+        self.assertIn(SHADERS, body)
+        self.assertIn(f'/commit/{shader}', body)
+        for sha in (registration, test_only, shared, save):
             self.assertNotIn(f'/commit/{sha}', body)
         self.assertIn(f'<!-- oot-upstream-tip: {save} -->', body)
         self.assertEqual(self.repo.read_cursor()[1], save)
         self.assertIn('共扫描 0 个首父提交', self.run_watch())
         self.repo.publish.assert_called_once()
 
-    def test_summary_and_irrelevant_windows_advance(self):
+    def test_non_shader_list_windows_advance_without_alerts(self):
         mobile = self.commit({SLOT: SLOT_SOURCE.replace('return 0', 'return 1')})
         uncertain = self.commit({'tools/deps/options.py': 'CONFIG = 1\n'})
         summary = self.run_watch()
-        self.assertIn(mobile, summary)
-        self.assertIn(uncertain, summary)
-        self.assertIn('未确认变化位于桌面编译分支', summary)
+        self.assertNotIn(f'/commit/{mobile}', summary)
+        self.assertNotIn(f'/commit/{uncertain}', summary)
         self.assertEqual(self.repo.read_cursor()[1], uncertain)
 
-        unrelated = self.commit({'games/fefw/README.md': '# FEFW\n', 'games/oot/ios/main.m': 'int main;\n'})
+        unrelated = self.commit({
+            'games/fefw/assets/shader_list.tsv': 'V\tfefw\n', 'games/oot/ios/main.m': 'int main;\n',
+            SHADERS + '.bak': 'V\tbackup\n',
+        })
         summary = self.run_watch()
         self.assertIn(f'/compare/{uncertain}...{unrelated}', summary)
         self.assertNotIn(f'/commit/{unrelated}', summary)

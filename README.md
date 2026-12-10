@@ -187,7 +187,7 @@ TMPDIR="$(getconf DARWIN_USER_TEMP_DIR)" open -n "/Applications/MNG Launcher.app
 
 **维护范围。** 本仓库只维护 macOS 桌面版《时之笛》。上游同步只审查并合入影响《时之笛》的改动，包括它实际使用的共享运行时和构建工具。与《时之笛》无关的改动可跳过审查和合并。
 
-1. **工作流检查上游并创建 Issue。** GitHub Actions 每天北京时间 09:17 检查上游 `main`，11:43 和 15:53 各补查一次。确认影响《时之笛》桌面源码、构建输入或正在使用的共享代码时，在本 fork 创建 Issue。测试和影响待确认的共享改动在 Actions 摘要中列出提交、命中路径与理由。成功扫描后，游标保存在 `automation/oot-upstream-cursor` 上，包括只输出摘要或完全没有命中的批次。工作流沿上游 `main` 的首父历史，从可到达的最新游标或 Issue 检查点继续扫描。 [上游监测工作流](https://github.com/zplzmzmpl/MacNativeGames/actions/workflows/watch-oot-upstream.yml)
+1. **工作流检查上游着色器清单。** GitHub Actions 每天北京时间 09:17 检查上游 `main`，11:43 和 15:53 各补查一次。仅监控 `games/oot/assets/shader_list.tsv`，命中时在本 fork 创建 Issue 并列出相关提交。原有分类规则保留在脚本中，定时与手动监测均使用清单路径筛选。工作流沿上游 `main` 的首父历史，从可到达的最新游标或 Issue 检查点继续扫描。扫描成功后推进 `automation/oot-upstream-cursor`，也记录未命中的批次。 [上游监测工作流](https://github.com/zplzmzmpl/MacNativeGames/actions/workflows/watch-oot-upstream.yml)
 2. **处理 Issue 并融合代码。** 核对上游提交中与《时之笛》相关的部分，按下方要求审查同步后的完整差异，包括手工解决冲突的部分。合并前修正发现的问题，并运行 `make check` 和改动涉及的专项测试。 [本机回归测试步骤](#运行回归测试)
 3. **记录更新并回复 Issue。** 在 `CHANGELOG.md` 记录融合范围、取舍和验证结果。在原 Issue 回复处理结果，注明已处理并附上相关提交。 [更新记录](CHANGELOG.md)
 4. **构建并替换本机 Launcher。** 从本次同步的 Git 提交构建新版 Launcher，核对签名和内置资源后，备份并替换 `/Applications/MNG Launcher.app`。打开新版确认能启动且版本正确，再清理构建文件和旧版备份。 [本机 Launcher 构建步骤](#构建本机版-launcher)

@@ -1,10 +1,9 @@
-"""Classify upstream first-parent changes and persist the last completed scan."""
+"""Watch the Ocarina shader list on upstream's first-parent history and persist the scan cursor."""
 
 import ast
 from dataclasses import dataclass, field
 from datetime import datetime
 from fnmatch import fnmatchcase
-import html
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -19,6 +18,7 @@ from zoneinfo import ZoneInfo
 ISSUE_TITLE = '上游《时之笛》更新 · '
 STATE_REF = 'refs/heads/automation/oot-upstream-cursor'
 STATE_FILE = 'upstream-tip'
+SHADER_LIST = 'games/oot/assets/shader_list.tsv'
 GFX = 'games/totk/third_party/d2r_gfx/'
 COLLECTOR = 'games/totk/scripts/collect_shaders.py'
 SOURCE_EXTENSIONS = ('.c', '.m', '.S')
@@ -263,9 +263,9 @@ class Repository:
             raise ValueError(f'No checkpoint on the first-parent history of {tip}. Check for an upstream rewrite.')
         return *selected, tip
 
-    def changed_paths(self, sha):
+    def changed_paths(self, sha, *paths):
         entries = self.git('diff', '--name-status', '-z', '--no-renames', '--no-ext-diff',
-                           '--no-textconv', f'{sha}^1', sha).split('\0')[:-1]
+                           '--no-textconv', f'{sha}^1', sha, '--', *paths).split('\0')[:-1]
         return zip(entries[::2], entries[1::2])
 
     def versions(self, sha, status, path):
@@ -304,37 +304,28 @@ def commit_link(upstream, sha):
     return f'[`{sha[:12]}`](https://github.com/{upstream}/commit/{sha})'
 
 
-def paths_for_summary(paths):
-    return '、'.join(f'<code>{html.escape(path)}</code>（{reason}）' for path, reason in paths.items())
-
-
-def watch(repo, owner, baseline, desktop_sources, log, dry_run):
+def watch(repo, owner, baseline, log, dry_run):
     notified = repo.last_notification()
     state_commit, cursor = repo.read_cursor()
     base, commits, tip = repo.scan_range({sha for sha in (notified, cursor) if sha} or {sha40(baseline)})
     compare = f'<https://github.com/{repo.upstream}/compare/{base}...{tip}>'
     log(f'比较范围 {compare}。共扫描 {len(commits)} 个首父提交。')
 
-    findings = [classify(repo, sha, desktop_sources) for sha in commits]
-    alerts = [finding for finding in findings if finding.alerts]
-    review = [finding for finding in findings if finding.review]
-    for heading, findings, attribute in (
-        ('确认影响桌面版的提交', alerts, 'alerts'),
-        ('仅在摘要中列出的路径', review, 'review'),
-    ):
-        log(f'\n### {heading}\n')
-        if not findings:
-            log('无。')
-        for finding in findings:
-            log(f'- {commit_link(repo.upstream, finding.sha)} · {paths_for_summary(getattr(finding, attribute))}')
+    matches = [sha for sha in commits if any(path == SHADER_LIST for _, path in repo.changed_paths(sha, SHADER_LIST))]
+    log(f'\n### 《时之笛》着色器清单改动\n\n监测路径 `{SHADER_LIST}`。\n')
+    if not matches:
+        log('无。')
+    for sha in matches:
+        log(f'- {commit_link(repo.upstream, sha)}')
 
     if dry_run:
         log('\n试运行：未创建 Issue，未写入扫描游标。')
         return
-    if alerts:
-        body = [f'@{owner}，上游有 {len(alerts)} 项改动影响《时之笛》桌面版。', '', f'比较范围 {compare}', '']
-        body.extend(f'- {commit_link(repo.upstream, finding.sha)}' for finding in alerts[:100])
-        if len(alerts) > 100:
+    if matches:
+        body = [f'@{owner}，上游有 {len(matches)} 个提交修改了《时之笛》着色器清单 `{SHADER_LIST}`。',
+                '', f'比较范围 {compare}', '']
+        body.extend(f'- {commit_link(repo.upstream, sha)}' for sha in matches[:100])
+        if len(matches) > 100:
             body += ['', '其余提交见比较范围。']
         body += ['', f'<!-- oot-upstream-tip: {tip} -->', '']
         # Do not retry creation. If the response is lost, the next run recovers from the issue marker.
@@ -355,13 +346,12 @@ def main():
     started = datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%F %T')
     trigger = os.environ.get('SCHEDULE') or os.environ['GITHUB_EVENT_NAME']
     log(f'开始于 {started}（北京时间）。触发方式 `{trigger}`。\n')
-    root = Path(__file__).resolve().parents[2]
     try:
         with tempfile.TemporaryDirectory(prefix='oot-upstream-', dir=os.environ['RUNNER_TEMP']) as directory:
             repo = Repository(Path(directory), os.environ['UPSTREAM'], os.environ['GITHUB_REPOSITORY'])
             repo.init()
             watch(repo, os.environ['GITHUB_REPOSITORY_OWNER'], os.environ['BASELINE'],
-                  runtime_sources(root), log, dry_run=os.environ.get('DRY_RUN') == 'true')
+                  log, dry_run=os.environ.get('DRY_RUN') == 'true')
     except subprocess.CalledProcessError as error:
         print(error.stderr, file=sys.stderr)
         sys.exit(f'Upstream monitor command failed (exit {error.returncode}).')
