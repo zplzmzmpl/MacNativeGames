@@ -176,6 +176,95 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(read_part(libraries.resolve().with_suffix('.img.000'))[self.recorded_library.name],
                          self.recorded_library.read_bytes())
 
+    @unittest.skipUnless(os.uname().sysname=='Darwin','macOS code signing')
+    def test_seed_manifest_only_change_reuses_both_groups(self):
+        bundle=package.shader_bundle(self.tree,package.verify_shader_resources(self.tree))
+        warm=self.seed/'pso_title.tsv'
+        warm.write_text('# refreshed warm-up list\n')
+        self.metadata['files'][warm.name]=package.sha(warm)
+        (self.seed/'seed-manifest.json').write_text(json.dumps(self.metadata))
+        with mock.patch('games.oot.scripts.seed_image.write_parts') as write:
+            self.assertEqual(package.shader_bundle(self.tree,package.verify_shader_resources(self.tree)),bundle)
+        write.assert_not_called()
+        installed=bundle/'Contents/Resources/shader-seed'/warm.name
+        self.assertEqual(installed.read_bytes(),warm.read_bytes())
+
+    @unittest.skipUnless(os.uname().sysname=='Darwin','macOS code signing')
+    def test_each_image_group_is_rewritten_independently(self):
+        from games.oot.scripts import seed_image
+        bundle=package.shader_bundle(self.tree,package.verify_shader_resources(self.tree))
+        sources=(('shader-seed',self.source,self.metadata,self.seed/'seed-manifest.json'),
+                 ('shader-libs',self.recorded_library,self.library_metadata,self.libs/'libraries-manifest.json'))
+        for group, path, manifest, manifest_path in sources:
+            with self.subTest(group=group):
+                if group=='shader-seed':
+                    path=self.seed/('e'*64+'.variants')
+                path.write_bytes(b'new bytes for the same image group')
+                manifest['files'][path.name]=package.sha(path)
+                manifest_path.write_text(json.dumps(manifest))
+                with mock.patch.object(seed_image,'write_parts',wraps=seed_image.write_parts) as write:
+                    package.shader_bundle(self.tree,package.verify_shader_resources(self.tree))
+                write.assert_called_once()
+                self.assertEqual(write.call_args.args[2].name,group)
+                self.assertEqual(seed_image.read_part(bundle/f'Contents/Resources/{group}.img.000')[path.name],path.read_bytes())
+
+    @unittest.skipUnless(os.uname().sysname=='Darwin','macOS code signing')
+    def test_damaged_or_missing_cached_part_is_rebuilt(self):
+        from games.oot.scripts import seed_image
+        record=package.verify_shader_resources(self.tree)
+        bundle=package.shader_bundle(self.tree,record)
+        part=bundle/'Contents/Resources/shader-libs.img.000'
+        expected=part.read_bytes()
+        for damage in ('bytes','missing'):
+            with self.subTest(damage=damage):
+                if damage=='bytes':
+                    times=part.stat()
+                    part.write_bytes(b'bad!'+expected[4:])
+                    os.utime(part,ns=(times.st_atime_ns,times.st_mtime_ns))
+                else:
+                    part.unlink()
+                with mock.patch.object(seed_image,'write_parts',wraps=seed_image.write_parts) as write:
+                    package.shader_bundle(self.tree,record)
+                write.assert_called_once()
+                self.assertEqual(write.call_args.args[2].name,'shader-libs')
+                self.assertEqual(part.read_bytes(),expected)
+                self.assertTrue(package.build_helpers().app_seal_valid(bundle))
+
+        package.shader_bundle_stamp(bundle).unlink()
+        with mock.patch.object(seed_image,'write_parts') as write:
+            package.shader_bundle(self.tree,record)
+        write.assert_not_called()   # reconstruct the receipt by reading and validating both groups
+
+    @unittest.skipUnless(os.uname().sysname=='Darwin','macOS code signing')
+    def test_reseal_failure_leaves_bundle_and_receipt_available_for_retry(self):
+        record=package.verify_shader_resources(self.tree)
+        bundle=package.shader_bundle(self.tree,record)
+        stamp=package.shader_bundle_stamp(bundle)
+        previous=stamp.read_bytes()
+        signature=bundle/'Contents/_CodeSignature/CodeResources'
+        identity=signature.stat().st_ino
+        self.metadata['runtime_sha256']='another runtime with the same seed image'
+        (self.seed/'seed-manifest.json').write_text(json.dumps(self.metadata))
+        record=package.verify_shader_resources(self.tree)
+        run=subprocess.run
+        for flag in ('--sign','--verify'):
+            with self.subTest(flag=flag):
+                def fail_selected(command, **kwargs):
+                    if command[0]=='codesign' and flag in command:
+                        raise subprocess.CalledProcessError(1,command)
+                    return run(command,**kwargs)
+
+                with mock.patch.object(package.subprocess,'run',side_effect=fail_selected):
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        package.shader_bundle(self.tree,record)
+                self.assertEqual(stamp.read_bytes(),previous)
+                self.assertEqual(signature.stat().st_ino,identity)
+                self.assertTrue(package.build_helpers().app_seal_valid(bundle))
+                self.assertEqual(list(bundle.parent.glob('.shader-data-*')),[])
+        package.shader_bundle(self.tree,record)
+        self.assertNotEqual(stamp.read_bytes(),previous)
+        self.assertTrue(package.build_helpers().app_seal_valid(bundle))
+
 
 if __name__=='__main__':
     unittest.main()

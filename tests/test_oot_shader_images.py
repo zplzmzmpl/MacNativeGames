@@ -8,7 +8,7 @@ the folder its build/ link points to (totk_seed_image.h seed_image_open) and tak
 (nvn_mtl.m lib_image_data).
 """
 import importlib.util
-import json
+import hashlib
 import sys
 import tempfile
 import unittest
@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GAME = ROOT / 'games/oot'
 NVN = ROOT / 'games/totk/third_party/d2r_gfx/gfx/nvn'
 sys.path.insert(0, str(ROOT))
-from games.oot.scripts.seed_image import read_part  # noqa: E402
+from games.oot.scripts.seed_image import parts_match, read_part, write_parts  # noqa: E402
 
 
 def load_build():
@@ -42,14 +42,18 @@ class ShaderImages(unittest.TestCase):
         self.lib_files = {f'{c * 64}.metallib': b'MTLB' + c.encode() * 100 for c in 'bc'}
         for name, data in self.lib_files.items(): (self.libs / name).write_bytes(data)
         (self.libs / f'{"d" * 64}.metallib').write_bytes(b'MTLB not in the manifest')
-        (self.libs / 'libraries-manifest.json').write_text(json.dumps({'files': sorted(self.lib_files)}))
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def test_shader_files_go_into_image_parts_and_the_rest_stay_files(self):
-        nseed, nlibs = load_build().write_shader_images(self.seed, self.libs, self.res)
-        self.assertEqual((nseed, nlibs), (3, 2))
+        groups = {'shader-seed': (self.seed, self.seed_files), 'shader-libs': (self.libs, self.lib_files)}
+        groups = {name: (folder, {key: hashlib.sha256(data).hexdigest() for key, data in files.items()})
+                  for name, (folder, files) in groups.items()}
+        loose = {name: hashlib.sha256((self.seed / name).read_bytes()).hexdigest()
+                 for name in ('pso_title.tsv', 'shader-keys.json')}
+        load_build().write_shader_images(self.res, groups, self.res, dict.fromkeys(groups), b'seed manifest',
+                                         b'libraries manifest', loose)
         seed_dir, libs_dir = self.res / 'shader-seed', self.res / 'shader-libs'
         self.assertEqual(sorted(p.name for p in seed_dir.iterdir()), ['pso_title.tsv', 'seed-manifest.json', 'shader-keys.json'])
         self.assertEqual(sorted(p.name for p in libs_dir.iterdir()), ['libraries-manifest.json'])
@@ -59,7 +63,19 @@ class ShaderImages(unittest.TestCase):
 
     def test_a_bundle_made_before_the_images_is_made_again(self):
         text = (GAME / 'build.py').read_text()
-        self.assertIn("'layout':IMAGE_LAYOUT", text)   # part of the bundle's stamp (shader_bundle)
+        self.assertIn("'layout': IMAGE_LAYOUT", text)   # part of the bundle's stamp (shader_bundle)
+
+    def test_old_parts_must_match_names_contents_and_split_size(self):
+        digests = {name: hashlib.sha256(data).hexdigest() for name, data in self.lib_files.items()}
+        parts = write_parts(self.libs, digests, self.libs / 'image', 400, digests=digests)
+        self.assertEqual(len(parts), 2)
+        self.assertTrue(parts_match(parts, digests, 400))
+        self.assertFalse(parts_match(parts, digests, 1000))
+        self.assertFalse(parts_match(parts[::-1], digests, 400))
+        self.assertFalse(parts_match(parts[:-1], digests, 400))
+        before = parts[0].read_bytes()
+        parts[0].write_bytes(before[:64] + b'!' + before[65:])
+        self.assertFalse(parts_match(parts, digests, 400))
 
     def test_the_runtime_reads_both_images(self):
         image = (NVN / 'totk_seed_image.h').read_text()

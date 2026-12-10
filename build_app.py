@@ -2196,8 +2196,8 @@ def pipeline_files_stamp(folder):
     return h.hexdigest()
 
 
-def pipeline_bundle_identity(bundle):
-    """Identities of all files in a verified pipeline bundle, including its seal."""
+def bundle_file_identities(bundle):
+    """Identities of all regular files and paths of all directories in a bundle."""
     identities = {}
     try:
         if not stat.S_ISDIR(bundle.lstat().st_mode):
@@ -2215,6 +2215,14 @@ def pipeline_bundle_identity(bundle):
                 else:
                     return None
     except OSError:
+        return None
+    return identities
+
+
+def pipeline_bundle_identity(bundle):
+    """Identities of all files in a verified pipeline bundle, including its seal."""
+    identities = bundle_file_identities(bundle)
+    if not identities:
         return None
     if all(identities.get(name) for name in HELPER_SIGNATURE) and any(
         identity and identity[2] and name.startswith('Contents/Resources/pipelines/pipelines-')
