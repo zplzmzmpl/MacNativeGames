@@ -4,13 +4,39 @@
 
 游戏源码在 `games/oot`。上游共用的 NVN 图形后端和部分工具仍在 `games/totk`，沿用原路径以便同步。
 
+## 与上游的差异
+
+下表以 2026-12-10 的上游源码为基准。两边的《时之笛》桌面版都支持 v131072，均可从玩家自己的游戏导出打包。 [上游源码 `2bc7c2d0`](https://github.com/ly05010419/MacNativeGames/tree/2bc7c2d0446a720abd2172ede6eb61dbe505209a)
+
+| 项目 | 本 fork | 上游 |
+| --- | --- | --- |
+| 维护范围 | 专注 Apple Silicon macOS 桌面版《时之笛》，Launcher 只有这一款游戏。 | 多游戏项目，部分游戏也有 iPhone 和 iPad 构建。 |
+| Launcher | 仓库内维护《时之笛》专用的 SwiftUI 界面，可用现有 Launcher 作模板在本机重打包。更新或补全着色器后留在游戏卡片，玩家自行启动。 | 提供多游戏 Launcher 和签名、公证的正式发行版。由 Launcher 发起的打包任务完成后会自动打开游戏。 |
+| 着色器和管线 | 着色器库内容一致时可复用已有镜像。运行时、管线清单和本机环境均匹配且签名通过时，极速更新可整包复用 Metal 管线。需要更新时只替换变化的归档。 | 同样提供极速更新、快速更新和完整打包，也复用工作目录中的着色器与管线缓存。 |
+| 外接卷与内嵌数据 | 内嵌 GameData 与工作目录的签名数据包匹配时，优先在游戏 App 所在的 APFS 卷上克隆，避免重新从外接工作卷复制整份 RomFS。 | 支持内嵌或独立存储。内嵌时，从工作目录复制签名数据包，同在一个 APFS 卷时可以克隆。 |
+| 封面和图标 | Launcher 卡片与 macOS 游戏图标使用仓库中的 `local-assets/covers/oot.jpg`。图标在构建 Launcher 时预先生成。 | Launcher 封面从 GameTDB 下载，游戏 App 图标在各游戏的打包流程中生成。 |
+| Launcher 打包 | 运行时构建输入一致且产物通过 SHA-256 和签名校验时，复用上一版的运行时和配套工具。新 manifest 绑定当前源码提交。 | 在发布源码快照中重新构建预编译程序，并在 manifest 中绑定源码提交和二进制哈希。 |
+
+历次同步、fork 改动和验证结果见[更新记录](CHANGELOG.md)。
+
 ## 安装与更新
 
 - 使用 Apple Silicon Mac 和 macOS 26 或更新版本。首次打包需要完整 Xcode 和 Metal Toolchain。
 - 在 **MNG Launcher** 中选择《时之笛》。首次打包或 Launcher 要求完整打包时，导入自己的 v131072 游戏导出。
-- 已安装的游戏从 Launcher 卡片更新。Launcher 使用它随附的源代码和着色器清单。要使用本仓库的新代码，先安装包含这些改动的 Launcher 构建。
+- 已安装的游戏从 Launcher 卡片更新。Launcher 使用它随附的源代码和着色器清单。要应用本仓库的新提交，先安装包含这些改动的 Launcher 构建。
 
-[中文安装和排错文档](games/oot/docs/install.zh-CN.md) · [游戏功能与设置](games/oot/README.md) · [本机 Launcher 更新流程](maintenance.zh-CN.md)
+更新前退出游戏。工作目录在外接卷上时，先挂载该卷，再在游戏卡片的「存储」确认工作目录。按卡片提示操作。
+
+| 卡片显示 | 操作 |
+| --- | --- |
+| **极速更新** | 直接更新。Launcher 复用游戏数据和仍匹配的着色器，按随附清单补齐缺少的着色器并更新运行时和管线。 |
+| **快速更新** | 直接更新，并为重新准备着色器预留时间。 |
+| **完整打包** | 按提示导入自己的 v131072 游戏导出，沿用现有 App 位置和工作目录。 |
+| **已是最新** | 已装的游戏与 Launcher 随附的源码和清单匹配，可以直接启动。 |
+
+更新完成后点「启动游戏」，确认能进入标题并读取原存档。失败时通过「打开日志」定位具体步骤，解决后沿用同一工作目录重试。
+
+[中文安装和排错文档](games/oot/docs/install.zh-CN.md) · [游戏功能与设置](games/oot/README.md) · [构建本机 Launcher](#构建本机版-launcher)
 
 ## 构建本机版 Launcher
 
@@ -102,10 +128,10 @@ tar --disable-copyfile --exclude='./.mng-source-commit' \
   -czf "$resources/source.tar.gz" -C "$output/source" .
 ```
 
-把 `version` 设为新版本号，并在签名前按 [更新记录](CHANGELOG.md) 更新 `$resources/whats-new.json` 中的版本和说明。
+同版本重打包时沿用模板的版本号。需要升版时修改 `version`。签名前按[更新记录](CHANGELOG.md)编辑 `$resources/whats-new.json` 中的版本和说明。
 
 ```sh
-version=1.1.9
+version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$info")
 source_sha=$(shasum -a 256 "$resources/source.tar.gz" | awk '{print $1}')
 offline_sha=$(shasum -a 256 "$resources/offline.tar" | awk '{print $1}')
 plutil -replace CFBundleVersion -string "$version" "$info"
@@ -130,7 +156,7 @@ TMPDIR="$(getconf DARWIN_USER_TEMP_DIR)" open -n "/Applications/MNG Launcher.app
 
 ## 存储与更新
 
-游戏数据可以保留在 App 内，同时把构建工作目录放在外接 APFS 卷。这样平时可以拔盘游玩，更新时再挂载工作卷来复用着色器和管线。已安装 App 和工作目录的签名数据包匹配时，更新会优先在 App 所在的 APFS 卷上克隆已有 RomFS，省去约 26 GB 的跨盘复制。
+游戏数据可以保留在 App 的 `Contents/Helpers/`，同时把构建工作目录放在外接 APFS 卷。这种布局下，日常游玩可以拔盘，更新时再挂载工作卷。保留目录中的已验证游戏数据、着色器和管线缓存，供 Launcher 下次复用。已安装 App 和工作目录的签名数据包匹配时，更新会优先在 App 所在的 APFS 卷上克隆已有 RomFS，省去约 26 GB 的跨盘复制。日志在工作目录的 `logs/` 下。
 
 ## 运行回归测试
 

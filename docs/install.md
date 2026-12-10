@@ -1,6 +1,6 @@
 # Install Ocarina of Time
 
-Follow the [Ocarina of Time installation guide](../games/oot/docs/install.md) or use the [local MNG Launcher workflow](../maintenance.zh-CN.md).
+Follow the [Ocarina of Time installation guide](../games/oot/docs/install.md) or use the [local MNG Launcher update workflow](../README.md#安装与更新).
 
 ## Folders
 

@@ -81,7 +81,7 @@ python3.14 build_app.py "<导出目录>" --shared-fonts "<…/TOTK_build/totk/ex
 
 先退出游戏。工作目录在外接盘时，先挂载该盘，再在 **MNG Launcher** 的《时之笛》卡片点 **极速更新**。Launcher 会复用已有构建数据，并提示是否需要重新导入游戏文件。存档和设置会保留。
 
-Launcher 使用随附的源码。要应用本仓库的新提交，先安装包含它们的 Launcher。 [Launcher 更新说明](../../../maintenance.zh-CN.md)
+Launcher 使用随附的源码。要应用本仓库的新提交，先安装包含它们的 Launcher。 [Launcher 更新说明](../../../README.md#安装与更新)
 
 ## 安装模组
 

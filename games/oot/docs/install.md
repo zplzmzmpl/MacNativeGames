@@ -81,7 +81,7 @@ To start in fullscreen, run `open -a "The Legend of Zelda - Ocarina of Time" --a
 
 Quit the game and connect the external drive if it holds the build work folder. Open **MNG Launcher** and choose the express update on the Ocarina of Time card. Launcher reuses the build cache and prompts for the original files if it needs a full build. Your saves and settings are preserved.
 
-Launcher uses its bundled source. To apply a new commit from this fork, install a Launcher build that includes it. [Launcher maintenance guide](../../../maintenance.zh-CN.md)
+Launcher uses its bundled source. To apply a new commit from this fork, install a Launcher build that includes it. [Launcher update workflow](../../../README.md#安装与更新)
 
 ## Install mods
 

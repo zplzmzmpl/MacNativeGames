@@ -1,6 +1,6 @@
 # 安装《时之笛》
 
-请看[《时之笛》中文安装和排错指南](../games/oot/docs/install.zh-CN.md)及[本机 Launcher 更新流程](../maintenance.zh-CN.md)。
+请看[《时之笛》中文安装和排错指南](../games/oot/docs/install.zh-CN.md)及[本机 Launcher 更新流程](../README.md#安装与更新)。
 
 ## 文件夹
 
