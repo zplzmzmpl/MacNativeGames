@@ -40,13 +40,12 @@ class WatchFixture(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         directory = Path(temp.name).resolve()
         self.upstream = directory / 'upstream'
-        fork = directory / 'fork.git'
+        self.cursor_file = directory / monitor.CURSOR_FILE
         scan = directory / 'scan'
         git(directory, 'init', '-q', '-b', 'main', str(self.upstream))
         git(self.upstream, 'config', 'uploadpack.allowFilter', 'true')
-        git(directory, 'init', '-q', '--bare', str(fork))
         scan.mkdir()
-        self.repo = monitor.Repository(scan, 'example/upstream', 'example/fork', fork_url=fork.as_uri())
+        self.repo = monitor.Repository(scan, 'example/upstream', 'example/fork')
         self.repo.init()
         self.repo.git('remote', 'set-url', 'upstream', self.upstream.as_uri())
         self.repo.last_notification = Mock(return_value=None)
@@ -68,7 +67,8 @@ class WatchFixture(unittest.TestCase):
     def run_watch(self, dry_run=False):
         summary = []
         with patch.object(monitor, 'classify', side_effect=AssertionError('Monitor called the desktop classifier')):
-            monitor.watch(self.repo, 'owner', self.baseline, summary.append, dry_run)
+            self.advanced = monitor.watch(self.repo, 'owner', self.baseline, summary.append, dry_run,
+                                          cursor_file=self.cursor_file)
         return '\n'.join(summary)
 
     def test_shader_list_only_and_dry_run(self):
@@ -101,7 +101,8 @@ class WatchFixture(unittest.TestCase):
         for sha in (registration, test_only, shared, save):
             self.assertNotIn(f'/commit/{sha}', summary)
         self.repo.publish.assert_not_called()
-        self.assertEqual(self.repo.read_cursor(), (None, None))
+        self.assertFalse(self.cursor_file.exists())
+        self.assertFalse(self.advanced)
 
         self.run_watch()
         self.repo.publish.assert_called_once()
@@ -112,8 +113,10 @@ class WatchFixture(unittest.TestCase):
         for sha in (registration, test_only, shared, save):
             self.assertNotIn(f'/commit/{sha}', body)
         self.assertIn(f'<!-- oot-upstream-tip: {save} -->', body)
-        self.assertEqual(self.repo.read_cursor()[1], save)
+        self.assertEqual(monitor.read_cached_tip(self.cursor_file), save)
+        self.assertTrue(self.advanced)
         self.assertIn('共扫描 0 个首父提交', self.run_watch())
+        self.assertFalse(self.advanced)
         self.repo.publish.assert_called_once()
 
     def test_non_shader_list_windows_advance_without_alerts(self):
@@ -122,7 +125,7 @@ class WatchFixture(unittest.TestCase):
         summary = self.run_watch()
         self.assertNotIn(f'/commit/{mobile}', summary)
         self.assertNotIn(f'/commit/{uncertain}', summary)
-        self.assertEqual(self.repo.read_cursor()[1], uncertain)
+        self.assertEqual(monitor.read_cached_tip(self.cursor_file), uncertain)
 
         unrelated = self.commit({
             'games/fefw/assets/shader_list.tsv': 'V\tfefw\n', 'games/oot/ios/main.m': 'int main;\n',
@@ -132,38 +135,42 @@ class WatchFixture(unittest.TestCase):
         self.assertIn(f'/compare/{uncertain}...{unrelated}', summary)
         self.assertNotIn(f'/commit/{unrelated}', summary)
         self.assertNotIn(f'/commit/{mobile}', summary)
-        self.assertEqual(self.repo.read_cursor()[1], unrelated)
+        self.assertEqual(monitor.read_cached_tip(self.cursor_file), unrelated)
         self.assertIn('共扫描 0 个首父提交', self.run_watch())
         self.repo.publish.assert_not_called()
 
-    def test_recover_notification_after_create_or_cursor_failure(self):
+    def test_issue_marker_recovers_after_lost_create_response(self):
         change = self.commit({SHADERS: 'V\tnew\n'})
         error = subprocess.CalledProcessError(1, 'fixture write')
         self.repo.publish.side_effect = error
         with self.assertRaises(subprocess.CalledProcessError):
             self.run_watch()
-        self.assertEqual(self.repo.read_cursor(), (None, None))
+        self.assertFalse(self.cursor_file.exists())
 
-        self.repo.publish.side_effect = None
-        with patch.object(self.repo, 'advance', side_effect=error):
-            with self.assertRaises(subprocess.CalledProcessError):
-                self.run_watch()
-        self.assertEqual(self.repo.read_cursor(), (None, None))
         self.repo.last_notification.return_value = change
-        self.repo.publish.reset_mock()
+        self.repo.publish.reset_mock(side_effect=True)
 
         next_tip = self.commit({'other/README.md': 'No changes to Ocarina\n'})
         summary = self.run_watch()
         self.assertIn(f'/compare/{change}...{next_tip}', summary)
-        self.assertEqual(self.repo.read_cursor()[1], next_tip)
+        self.assertEqual(monitor.read_cached_tip(self.cursor_file), next_tip)
         self.repo.publish.assert_not_called()
 
-    def test_checkpoint_ref_rejects_a_concurrent_update(self):
-        first = self.commit({'README.md': 'new tip\n'})
-        self.repo.advance(None, first)
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.repo.advance(None, self.baseline)
-        self.assertEqual(self.repo.read_cursor()[1], first)
+    def test_baseline_excludes_synced_change_with_older_or_missing_cache(self):
+        older = self.baseline
+        self.repo.last_notification.return_value = older
+        synced = self.commit({SHADERS: 'V\talready synced\n'})
+        self.baseline = synced
+        next_tip = self.commit({'README.md': 'new tip\n'})
+        for cached in (None, older, 'invalid cache'):
+            with self.subTest(cached=cached):
+                if cached is not None:
+                    self.cursor_file.write_text(cached + '\n')
+                summary = self.run_watch()
+                self.assertIn(f'/compare/{synced}...{next_tip}', summary)
+                self.assertNotIn(f'/commit/{synced}', summary)
+                self.repo.publish.assert_not_called()
+                self.assertEqual(monitor.read_cached_tip(self.cursor_file), next_tip)
 
     def test_shallow_fetch_recovers_a_missed_window_in_order(self):
         first = self.commit({SHADERS: 'V\tcatch-up\n'})

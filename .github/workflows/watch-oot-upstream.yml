@@ -14,7 +14,7 @@ on:
         default: false
 
 permissions:
-  contents: write # Persist the cursor on automation/oot-upstream-cursor.
+  contents: read
   issues: write
 
 concurrency:
@@ -31,11 +31,27 @@ jobs:
       DRY_RUN: ${{ inputs.dry_run }}
       SCHEDULE: ${{ github.event.schedule }}
       UPSTREAM: ly05010419/MacNativeGames
-      # Includes the commits reviewed in the initial synchronization.
-      BASELINE: 7ef42f53bf62e4646919b599256b39a9ae3f23ad
+      # The shader list in this upstream commit is already synced into the fork.
+      BASELINE: 89e6683f7b58311ec2ff0ceaba915128b15408fa
+      CURSOR_CACHE_KEY: oot-upstream-cursor-v1-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Restore the scan cursor
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/oot-upstream-cursor.txt
+          key: ${{ env.CURSOR_CACHE_KEY }}
+          restore-keys: oot-upstream-cursor-v1-
       - name: Check the upstream Ocarina shader list and notify the fork owner
+        id: scan
         run: python3 -B .github/scripts/watch_oot_upstream.py
+      - name: Save the advanced scan cursor
+        if: steps.scan.outputs.cursor_updated == 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/oot-upstream-cursor.txt
+          key: ${{ env.CURSOR_CACHE_KEY }}

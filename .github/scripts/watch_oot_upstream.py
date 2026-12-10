@@ -16,8 +16,7 @@ from zoneinfo import ZoneInfo
 
 
 ISSUE_TITLE = '上游《时之笛》更新 · '
-STATE_REF = 'refs/heads/automation/oot-upstream-cursor'
-STATE_FILE = 'upstream-tip'
+CURSOR_FILE = 'oot-upstream-cursor.txt'
 SHADER_LIST = 'games/oot/assets/shader_list.tsv'
 GFX = 'games/totk/third_party/d2r_gfx/'
 COLLECTOR = 'games/totk/scripts/collect_shaders.py'
@@ -187,8 +186,8 @@ def classify(repo, sha, desktop_sources):
     return result
 
 
-def command(*args, cwd=None, data=None):
-    return subprocess.run(args, cwd=cwd, input=data, capture_output=True,
+def command(*args, cwd=None):
+    return subprocess.run(args, cwd=cwd, capture_output=True,
                           text=True, encoding='utf-8', errors='replace', check=True).stdout
 
 
@@ -221,15 +220,24 @@ def notified_tip(pages):
     return None
 
 
+def read_cached_tip(path):
+    try:
+        return sha40(path.read_text(encoding='utf-8').strip())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        print('Ignoring an unreadable upstream cursor cache.', file=sys.stderr)
+        return None
+
+
 class Repository:
-    def __init__(self, directory, upstream, fork, *, fork_url=None):
+    def __init__(self, directory, upstream, fork):
         self.directory = directory
         self.upstream = upstream
         self.fork = fork
-        self.fork_url = fork_url or f'https://github.com/{fork}.git'
 
-    def git(self, *args, data=None):
-        return command('git', *args, cwd=self.directory, data=data)
+    def git(self, *args):
+        return command('git', *args, cwd=self.directory)
 
     def init(self):
         self.git('init', '-q')
@@ -242,14 +250,6 @@ class Repository:
                          f'repos/{self.fork}/issues', '-f', 'state=all', '-f', 'sort=created',
                          '-f', 'direction=desc', '-F', 'per_page=100')
         return notified_tip(json.loads(raw))
-
-    def read_cursor(self):
-        ref = retry_read(self.git, 'ls-remote', '--refs', self.fork_url, STATE_REF)
-        if not ref:
-            return None, None
-        retry_read(self.git, 'fetch', '--no-tags', self.fork_url, STATE_REF)
-        state_commit = self.git('rev-parse', 'FETCH_HEAD').strip()
-        return state_commit, sha40(self.git('show', f'{state_commit}:{STATE_FILE}').strip())
 
     def scan_range(self, checkpoints):
         # Hold the first fetched tip fixed, even if upstream advances during a shallow-history retry.
@@ -280,17 +280,6 @@ class Repository:
         return command('gh', 'issue', 'create', '--repo', self.fork, '--title', ISSUE_TITLE + tip[:12],
                        '--body-file', str(issue_body), '--assignee', owner).strip()
 
-    def advance(self, state_commit, tip):
-        # The state branch contains only the cursor. A concurrent update rejects a non-fast-forward push.
-        blob = self.git('hash-object', '-w', '--stdin', data=tip + '\n').strip()
-        tree = self.git('mktree', data=f'100644 blob {blob}\t{STATE_FILE}\n').strip()
-        parents = ('-p', state_commit) if state_commit else ()
-        commit = self.git('-c', 'user.name=github-actions[bot]',
-                          '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com',
-                          'commit-tree', tree, *parents, '-m', 'Advance Ocarina upstream scan cursor').strip()
-        self.git('-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
-                 'push', self.fork_url, f'{commit}:{STATE_REF}')
-
 
 def first_parent_range(chain, checkpoints):
     """The newest reachable checkpoint wins. The chain starts at the captured tip."""
@@ -304,10 +293,12 @@ def commit_link(upstream, sha):
     return f'[`{sha[:12]}`](https://github.com/{upstream}/commit/{sha})'
 
 
-def watch(repo, owner, baseline, log, dry_run):
+def watch(repo, owner, baseline, log, dry_run, *, cursor_file):
     notified = repo.last_notification()
-    state_commit, cursor = repo.read_cursor()
-    base, commits, tip = repo.scan_range({sha for sha in (notified, cursor) if sha} or {sha40(baseline)})
+    cursor = read_cached_tip(cursor_file)
+    checkpoints = {sha40(baseline)}
+    checkpoints.update(sha for sha in (notified, cursor) if sha)
+    base, commits, tip = repo.scan_range(checkpoints)
     compare = f'<https://github.com/{repo.upstream}/compare/{base}...{tip}>'
     log(f'比较范围 {compare}。共扫描 {len(commits)} 个首父提交。')
 
@@ -320,7 +311,7 @@ def watch(repo, owner, baseline, log, dry_run):
 
     if dry_run:
         log('\n试运行：未创建 Issue，未写入扫描游标。')
-        return
+        return False
     if matches:
         body = [f'@{owner}，上游有 {len(matches)} 个提交修改了《时之笛》着色器清单 `{SHADER_LIST}`。',
                 '', f'比较范围 {compare}', '']
@@ -331,9 +322,11 @@ def watch(repo, owner, baseline, log, dry_run):
         # Do not retry creation. If the response is lost, the next run recovers from the issue marker.
         url = repo.publish(tip, owner, '\n'.join(body))
         log(f'\n已创建 Issue <{url}>。')
-    if cursor != tip:
-        repo.advance(state_commit, tip)
-        log(f'\n扫描游标已推进到 `{tip}`。')
+    if cursor == tip:
+        return False
+    cursor_file.write_text(tip + '\n', encoding='utf-8')
+    log(f'\n扫描游标已推进到 `{tip}`。')
+    return True
 
 
 def main():
@@ -342,16 +335,21 @@ def main():
     def log(line):
         with summary.open('a', encoding='utf-8') as output:
             print(line, file=output)
+        print(line, flush=True)
 
     started = datetime.now(ZoneInfo('Asia/Shanghai')).strftime('%F %T')
     trigger = os.environ.get('SCHEDULE') or os.environ['GITHUB_EVENT_NAME']
     log(f'开始于 {started}（北京时间）。触发方式 `{trigger}`。\n')
+    runner_temp = Path(os.environ['RUNNER_TEMP'])
     try:
-        with tempfile.TemporaryDirectory(prefix='oot-upstream-', dir=os.environ['RUNNER_TEMP']) as directory:
+        with tempfile.TemporaryDirectory(prefix='oot-upstream-', dir=runner_temp) as directory:
             repo = Repository(Path(directory), os.environ['UPSTREAM'], os.environ['GITHUB_REPOSITORY'])
             repo.init()
-            watch(repo, os.environ['GITHUB_REPOSITORY_OWNER'], os.environ['BASELINE'],
-                  log, dry_run=os.environ.get('DRY_RUN') == 'true')
+            advanced = watch(repo, os.environ['GITHUB_REPOSITORY_OWNER'], os.environ['BASELINE'],
+                             log, dry_run=os.environ.get('DRY_RUN') == 'true', cursor_file=runner_temp / CURSOR_FILE)
+        if advanced and (path := os.environ.get('GITHUB_OUTPUT')):
+            with Path(path).open('a', encoding='utf-8') as output:
+                print('cursor_updated=true', file=output)
     except subprocess.CalledProcessError as error:
         print(error.stderr, file=sys.stderr)
         sys.exit(f'Upstream monitor command failed (exit {error.returncode}).')
