@@ -4,6 +4,9 @@
 
 游戏源码在 `games/oot`。上游共用的 NVN 图形后端和部分工具仍在 `games/totk`，沿用原路径以便同步。
 
+## Activities
+![Alt](https://repobeats.axiom.co/api/embed/175d86a37f04c7e04e2b42afccf79952ea8f8cfe.svg "Repobeats analytics image")
+
 ## 与上游的差异
 
 下表以 2026-12-10 的上游源码为基准。两边的《时之笛》桌面版都支持 v131072，均可从玩家自己的游戏导出打包。 [上游源码 `2bc7c2d0`](https://github.com/ly05010419/MacNativeGames/tree/2bc7c2d0446a720abd2172ede6eb61dbe505209a)
