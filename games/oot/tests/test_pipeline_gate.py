@@ -42,7 +42,8 @@ class BuildErrorTests(unittest.TestCase):
             @staticmethod
             def build(args, source):
                 raise ValueError('compute archive index omits planned pipelines')
-        with mock.patch('importlib.util.module_from_spec', return_value=Port), \
+        with mock.patch.object(build_app, 'codec_libraries'), \
+             mock.patch('importlib.util.module_from_spec', return_value=Port), \
              mock.patch('importlib.util.spec_from_file_location', return_value=mock.Mock(loader=mock.Mock())):
             with self.assertRaisesRegex(build_app.BuildError, 'compute archive index omits planned pipelines'):
                 build_app.build_oot(mock.Mock(), Path('/game.nup'))

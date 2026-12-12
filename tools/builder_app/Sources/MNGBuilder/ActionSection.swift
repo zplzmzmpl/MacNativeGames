@@ -70,6 +70,7 @@ struct ActionSection: View {
                 Text(times).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             }
             if model.phase == .building || model.phase == .cancelling {
+                if model.kind == "fast" { Text(T.rebuildShaders).font(.callout).foregroundStyle(.secondary) }
                 if let (i, n) = model.stageNumber { Text(T.stageOf(i, n, model.stage)).font(.callout) }
                 if model.stepIndex > 0 {
                     Text(T.stepLine(model.stepIndex, model.stepsLast, T.stepName(model.step))).font(.title3)
@@ -95,7 +96,7 @@ struct ActionSection: View {
         case .failed: return T.failed
         case .cancelling: return T.cancelling
         case .cancelled: return T.cancel
-        default: return model.kind == "full" ? (model.stage.isEmpty ? T.building : model.stage) : T.kind(model.kind)
+        default: return model.kind == "full" && !model.stage.isEmpty ? model.stage : T.jobTitle(model.kind)
         }
     }
 

@@ -2,7 +2,6 @@
 and the code its jobs run. Nothing it carries may read what it leaves out, or a player's build would fail where a
 checkout's works."""
 import ast
-import json
 import re
 import shutil
 import subprocess
@@ -76,18 +75,20 @@ class LauncherSource(unittest.TestCase):
             (seed / ('a' * 64 + '.variants')).write_bytes(b'[]')
             library = 'b' * 64 + '.metallib'
             (libraries / library).write_bytes(b'MTLB')
-            (libraries / 'libraries-manifest.json').write_text(json.dumps({'files': [library]}))
             run = subprocess.run(
                 [sys.executable, '-I', '-B', '-c',
                  'import runpy, sys\n'
                  'from pathlib import Path\n'
-                 'pack = runpy.run_path(sys.argv[1])["write_shader_images"]\n'
-                 'print(pack(*map(Path, sys.argv[2:])))',
+                 'build = runpy.run_path(sys.argv[1])\n'
+                 'seed, libs, output = map(Path, sys.argv[2:])\n'
+                 'groups = {name: (folder, {p.name: build["sha"](p) for p in folder.iterdir()})\n'
+                 '          for name, folder in [("shader-seed", seed), ("shader-libs", libs)]}\n'
+                 'build["write_shader_images"](output, groups, None, dict.fromkeys(groups), b"{}", b"{}", {})',
                  str(root / 'games/oot/build.py'), str(seed), str(libraries), str(output)],
                 cwd=root, capture_output=True, text=True,
             )
             self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertEqual(run.stdout.strip(), '(1, 1)')
+            self.assertEqual(run.stdout.count('0 parts reused, 1 parts written'), 2)
             for name in ('shader-seed.img.000', 'shader-libs.img.000'):
                 with (output / name).open('rb') as part:
                     self.assertEqual(part.read(8), b'TOTKIMG1')

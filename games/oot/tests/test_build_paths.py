@@ -30,10 +30,16 @@ class WorkPathTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('WORK must not contain spaces', result.stdout + result.stderr)
 
-    def test_both_runtime_builds_use_the_alias(self):
-        source = (GAME / 'build.py').read_text()
-        self.assertEqual(source.count("'WORK='+str(make_path(work,'oot'))"), 2)
-        self.assertNotIn("'WORK='+str(work)", source)
+    def test_shared_runtime_build_passes_the_alias_to_make(self):
+        with (tempfile.TemporaryDirectory() as tmp,
+              mock.patch.object(build, 'prebuilt_runtime', return_value=False),
+              mock.patch.object(build, 'runtime_source_digest', return_value='digest'),
+              mock.patch.object(build.subprocess, 'run') as run):
+            work = Path(tmp) / 'work folder'
+            work.mkdir()
+            build.build_runtime(work, work / 'runtime.log', 2, {})
+            self.assertIn('WORK=' + str(build.make_path(work, 'oot')), run.call_args.args[0])
+            self.assertNotIn('WORK=' + str(work), run.call_args.args[0])
 
 
 class AppRunningTests(unittest.TestCase):
@@ -43,13 +49,10 @@ class AppRunningTests(unittest.TestCase):
 
     def running(self, *commands):
         exe = str((self.APP / 'Contents/MacOS/OcarinaOfTime').resolve())
-        table = '\n'.join(f'{100 + i} {exe}' for i in range(len(commands)))
-        args = {str(100 + i): f'{exe} {c}'.rstrip() for i, c in enumerate(commands)}
-        def fake(cmd, **kw):
-            out = table if cmd[:3] == ['ps', '-axo', 'pid=,comm='] else args[cmd[cmd.index('-p') + 1]]
-            return subprocess.CompletedProcess(cmd, 0, out, '')
-        from unittest import mock
-        with mock.patch.object(build.subprocess, 'run', fake):
+        args = {100 + i: f'{exe} {c}'.rstrip() for i, c in enumerate(commands)}
+        helpers = build.build_helpers()
+        with (mock.patch.object(helpers, 'running_executables', return_value=[(pid, exe) for pid in args]),
+              mock.patch.object(helpers, 'process_args', side_effect=args.get)):
             return build.app_running(self.APP)
 
     def test_the_update_window_is_not_the_game(self):

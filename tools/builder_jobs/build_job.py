@@ -52,8 +52,8 @@ def command(request, python=sys.executable):
         plan = express_plan(app, python, work_override, quick=bool(request.get('quick')), check_current=not work_override)
         kind = plan['kind']
         if kind == 'full':
-            raise Refused(t(f'this app needs a full build: {plan["reason"]}. Drop its game files in step 1',
-                            f'这个 App 要完整打包：{plan["reason"]}。请在第一步拖入它的游戏文件'))
+            raise Refused(t(f'This app needs a full build. {plan["reason"]}. Import the game files on the Build page.',
+                            f'需要完整打包。{plan["reason"]}。请在打包页导入游戏文件。'))
         if kind not in ('express', 'fast'):
             raise Refused(plan['reason'])
         argv = [str(app)]

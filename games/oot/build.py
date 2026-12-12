@@ -279,18 +279,28 @@ def verify_shader_resources(tree, mode='full'):
     """Check every prepared variant/library and bind both manifests into the normal build record."""
     seed,libraries,_=shader_dirs(tree,mode)
     if not seed.exists():return None   # explicit development packages from before offline preparation
+    start=time.monotonic()
     seed_manifest=(seed/'seed-manifest.json').read_bytes()
     metadata=json.loads(seed_manifest)
+    seed_read=time.monotonic()
     chain=re.search(r'#define DMSH_CHAIN "([^"]+)"\s*/\* game: oot\b',(GAME/'third_party/d2r_gfx/gfx/nvn/dmsh_chain.h').read_text())[1]   # the shared layer's line for this game
     imported=imported_romfs(tree)   # the seed is translated from this tree's own RomFS image (#2009: images differ by dump)
-    if (metadata.get('version')!='oot' or metadata.get('source_romfs_sha256')!=imported['sha256'] or
-        metadata.get('translator_sha256')!=sha(GAME/'prebuilt/macos-arm64/totk_xlate') or
+    context_read=time.monotonic()
+    if metadata.get('version')!='oot' or metadata.get('source_romfs_sha256')!=imported['sha256']:
+        raise ValueError('OOT shader seed is incomplete or belongs to another translation context')
+    translator=sha(GAME/'prebuilt/macos-arm64/totk_xlate')
+    translator_read=time.monotonic()
+    print(f'   shader seed context: manifest_s={seed_read-start:.3f} context_s={context_read-seed_read:.3f} '
+          f'repo_translator_sha256_s={translator_read-context_read:.3f}',flush=True)
+    if (metadata.get('translator_sha256')!=translator or
         metadata.get('chain')!=chain or not metadata.get('all_default') or
         metadata.get('nvn_depth_mode')!='minus-w' or not metadata.get('corpus_shaders') or
         metadata.get('translated_default')!=metadata['corpus_shaders']):
         raise ValueError('OOT shader seed is incomplete or belongs to another translation context')
+    start=time.monotonic()
     libraries_manifest=(libraries/'libraries-manifest.json').read_bytes()
     libs=json.loads(libraries_manifest)
+    libraries_read=time.monotonic()
     if not libs.get('complete'):raise ValueError('OOT Metal libraries are incomplete')
     if '-fpreserve-invariance' not in libs.get('compiler','').split():raise ValueError('OOT Metal libraries lack position invariance')
     shared=build_helpers()
@@ -300,8 +310,13 @@ def verify_shader_resources(tree, mode='full'):
             if libs['sources'].get(name)!=want:raise ValueError('library source differs from seed: '+name)
             library=want+'.metallib'
             if library not in libs['files']:raise ValueError('damaged Metal library: '+library)
+    print(f'   Metal library context: manifest_s={libraries_read-start:.3f} '
+          f'source_match_s={time.monotonic()-libraries_read:.3f}',flush=True)
+    # shader_steps runs before .package.lock. Its cache checks cover different files and can ignore
+    # ctime when reusing hard links. Recheck both complete manifests against the current files here.
     shared.verify_files(seed,metadata['files'],'shader seed')
     shared.verify_files(libraries,libs['files'],'Metal library',record=libraries/'libraries-verified.json')
+    start=time.monotonic()
     record=dict(schema=1,chain=chain,nvn_depth_mode=metadata['nvn_depth_mode'],
                 corpus_shaders=metadata['corpus_shaders'],shaders=metadata['shaders'],
                 seed_manifest_sha256=hashlib.sha256(seed_manifest).hexdigest(),
@@ -309,7 +324,9 @@ def verify_shader_resources(tree, mode='full'):
                 libraries_package_sha256=hashlib.sha256(packaged_libraries_manifest(libs)).hexdigest(),
                 compiler=libs['compiler'])
     # record_ns2_device_build already hashes every build/game-data/oot file.
+    digested=time.monotonic()
     (tree/'build/game-data/oot/precompiled-shaders.json').write_text(json.dumps(record,indent=2)+'\n')
+    print(f'   shader package record: manifest_hash_s={digested-start:.3f} write_s={time.monotonic()-digested:.3f}',flush=True)
     return record
 
 def c1_list(tree,mode='full'):
@@ -498,7 +515,7 @@ def shader_bundle(tree,record,mode='full'):
             CFBundleIdentifier='org.macnativegames.oot.shaders.oot', CFBundleName='Startup shaders',
             CFBundlePackageType='BNDL', CFBundleShortVersionString='131072', CFBundleVersion='1')))
         start = time.monotonic()
-        subprocess.run(['codesign', '--force', '--sign', '-', temporary], check=True)
+        subprocess.run(['codesign', '--force', '--sign', '-', temporary], check=True)  # nested: not the app
         subprocess.run(['codesign', '--verify', '--strict', temporary], check=True)
         print(f'   shader data signed and strictly verified ({time.monotonic() - start:.1f} s)', flush=True)
         files = shared.bundle_file_identities(temporary)
@@ -786,9 +803,13 @@ def check_translator(tree,mode):
     (seed-manifest.json translator_sha256); otherwise the seed's shaders and the ones translated in play differ in
     translator, and the device cache named after the seed's translation context holds the other's (install_translator)."""
     manifest=shader_dirs(tree,mode)[0]/'seed-manifest.json'
+    start=time.monotonic()
     want=json.loads(manifest.read_text()).get('translator_sha256')
+    manifest_read=time.monotonic()
     service=tree/'build/shader-service/totk_xlate'
     have=sha(service) if service.is_file() else None
+    print(f'   shader service check: manifest_s={manifest_read-start:.3f} '
+          f'work_translator_sha256_s={time.monotonic()-manifest_read:.3f}',flush=True)
     if not want or have!=want:
         raise ValueError(f"the App's shader translator {service} ({(have or 'missing')[:12]}) is not the one its seed was "
                          f"translated with ({(want or 'not recorded')[:12]}, {manifest}): not packaged")
@@ -1041,12 +1062,9 @@ def update_blocker(work, mode='full', remake=False, *, app=None):
     return ''
 
 def update_runtime(app,work=None,remake=False,shared=None):
-    """Put a new runtime into an App this build made, keeping its shaders: rebuild the runtime and its pipeline archive only.
-    The translations and Metal libraries of the last full build are reused; a new translation chain, translator or request
-    code needs remake (the fast update: every shader translated again from the work folder, no game files or keys) or the
-    full build. A running game is waited for, not closed. shared: the shared list to bring the App up to (update_runtime.py
-    newest_shader_list: the newest on GitHub; user 2026-11-17 "极速更新也要补新着色器"): its variants the seed lacks are
-    translated and its pipelines made, as update_shaders does; else this repository's copy."""
+    """Wait for the game to close, then update its runtime, shaders and pipelines using the recorded work folder.
+    Both plans prepare the requested variants and reuse matching translations and libraries. The fast plan
+    (remake=True, --seed) also works with a missing or incompatible seed. Use the bundled list unless given shared."""
     app=Path(app).resolve();work=Path(work).expanduser().resolve() if work else build_helpers().recorded_work_folder(app,'OcarinaOfTime_build')[0]   # the app's own record first
     repo=GAME.parents[1]
     if work==repo or repo in work.parents:raise ValueError('game build data must remain outside the source checkout')
@@ -1055,7 +1073,7 @@ def update_runtime(app,work=None,remake=False,shared=None):
     if mode=='none':mode='full'   # an update always carries shaders, as before (an App of OOT_BUNDLE_SHADERS=0 gets them all)
     blocker=update_blocker(work,mode,remake=remake,app=app)
     if blocker:raise ValueError(blocker)
-    if remake and mode!='title':print('fast update: every shader is translated again from the work folder (a new translation chain or translator)',flush=True)
+    if remake and mode!='title':print('fast update (--seed): preparing shaders again from the work folder',flush=True)
     told=False
     while app_running(app):
         if not told:print('waiting for the game to close',flush=True);told=True
@@ -1120,13 +1138,17 @@ def shader_steps(work,tree,logs,run,device=False,shared=None,mode='full'):
     shared=Path(shared) if shared else GAME/'assets/shader_list.tsv'   # recorded bind states and pipelines (scripts/shader_list.py merge): listed variants and the warm-up lists; shader_update.py gives the newest from GitHub
     only=title_shader_file(tree,shared) if mode=='title' else None   # a quick build: the title rows' shaders only
     seed,libraries,_=shader_dirs(tree,mode)
+    start=time.monotonic()
     run([py,GAME/'scripts/prepare_ns2_seed.py','--version','oot','--depth-mode','minus-w',
         '--binary',work/'build/oot-native','--jobs',str(shader_jobs()),'--logs',logs,'--output',seed,
         *(['--list',shared] if shared.is_file() else []),*(['--only',only] if only else [])],'prepare-shader-seed')
+    print(f'   shader seed prepared: {time.monotonic()-start:.1f} s',flush=True)
     if not device:
+        start=time.monotonic()
         subset=shader_subset(tree,shared) if mode=='full' else None   # OOT_SHADER_SUBSET (test builds); a title seed holds only its shaders
         run([py,GAME/'scripts/build_shader_libs.py','--cache',seed,
             '--out',libraries,'--jobs',str(shader_jobs()),*(['--only',subset] if subset else [])],'compile-shader-libraries')
+        print(f'   Metal libraries prepared: {time.monotonic()-start:.1f} s',flush=True)
 
 def shader_jobs():
     """Translation workers and Metal compiles at once: the cores minus two (the runtime's own threads and the Metal

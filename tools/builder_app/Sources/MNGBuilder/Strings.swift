@@ -124,13 +124,14 @@ enum T {
         default: return s("The GPU could not be checked: frame interpolation is used as chosen.", "没能检查显卡：补帧按所选的用。")
         }
     }
-    static func updateButton(_ kind: String) -> String {
-        switch kind {
-        case "express": return s("Express update", "极速更新")
-        case "fast": return s("Fast update", "快速更新")
-        default: return s("Full build", "完整打包")
-        }
-    }
+    static let updateGame = s("Update", "更新")
+    static let fullBuild = s("Full build", "完整打包")
+    static let updateAvailable = s("Update available", "可更新")
+    static let rebuildShaders = s("Preparing shaders again may take longer. You don’t need to import the game files again.",
+                                  "需要重新准备着色器，更新可能较慢。无需重新导入游戏文件。")
+    static let needsFullBuild = s("A full build requires your game files", "需要用游戏文件完整打包")
+    static let upToDate = s("Up to date", "已是最新")
+    static let cannotUpdate = s("Cannot be updated now", "现在不能更新")
     static let updatedOK = s("Update complete.", "更新完成。")
     static let shadersDone = s("Shaders and pipelines updated.", "着色器和管线更新完成。")
     static let quickStart = s("Quick start", "快速启动")   // the card's button and the Build page's switch: one function
@@ -166,14 +167,12 @@ enum T {
     static let workAuto = s("Automatic: MacNativeGames-work beside the apps folder (or the folder an app records)",
                             "自动：App 文件夹旁的 MacNativeGames-work（App 记录了工作目录就用它记录的）")
     static let automatic = s("Automatic", "自动")
-    static func kind(_ k: String) -> String {
-        switch k {
-        case "express": return s("Express update (minutes)", "极速更新（几分钟）")
-        case "fast": return s("Fast update (new startup shaders)", "快速更新（重做启动着色器）")
-        case "full": return s("Needs a full build with its game files", "要用游戏文件完整打包")
-        case "current": return s("Up to date", "已是最新")
+    static func jobTitle(_ kind: String) -> String {
+        switch kind {
+        case "": return s("Preparing…", "正在准备…")
+        case "express", "fast": return s("Updating game", "正在更新游戏")
         case "shaders": return s("Updating the shaders and pipelines", "正在更新着色器和管线")
-        default: return s("Cannot be updated now", "现在不能更新")
+        default: return building
         }
     }
 

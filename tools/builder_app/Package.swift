@@ -7,6 +7,7 @@ let package = Package(
     platforms: [.macOS("26.0")],
     targets: [
         .executableTarget(name: "MNGBuilder", path: "Sources/MNGBuilder"),
+        .testTarget(name: "MNGBuilderTests", dependencies: ["MNGBuilder"]),
     ],
     swiftLanguageModes: [.v5]
 )

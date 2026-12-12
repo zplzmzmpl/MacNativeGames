@@ -1,6 +1,8 @@
 """Integrity and nested-signature checks on small synthetic resource fixtures."""
+from contextlib import redirect_stdout
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -65,6 +67,61 @@ class PackageTests(unittest.TestCase):
             self.assertCountEqual([call.args[0] for call in check.call_args_list],paths)
             self.assertEqual([call.args[0] for call in digest.call_args_list if call.args[0] in paths],
                              [self.recorded_library])
+
+    def test_timings_separate_identity_hits_hashes_and_writes_without_changing_the_record(self):
+        package.install_translator(self.tree)
+
+        def verify():
+            with redirect_stdout(io.StringIO()) as output:
+                record = package.verify_shader_resources(self.tree)
+                package.check_translator(self.tree, 'full')
+            sections = {}
+            for line in output.getvalue().splitlines():
+                name, fields = line.strip().split(': ', 1)
+                sections[name] = {key: float(value) for key, value in (field.split('=') for field in fields.split())}
+            return record, sections
+
+        first, cold = verify()
+        current, warm = verify()
+        self.assertEqual(first, current)
+        for label, count in (('shader seed verification', 1), ('Metal library verification', 2)):
+            for result, hits, hashes, writes in ((cold, 0, count, 1), (warm, count, 0, 0)):
+                values = result[label]
+                self.assertEqual([values[k] for k in ('stat', 'hits', 'fallback_sha256', 'writes', 'complete')],
+                                 [count, hits, hashes, writes, 1])
+                self.assertEqual(values['ctime_only'], 0)
+                for key in ('stat_s', 'hash_s', 'read_s', 'write_s', 'total_s'):
+                    self.assertGreaterEqual(values[key], 0)
+        self.assertIn('repo_translator_sha256_s', warm['shader seed context'])
+        self.assertIn('work_translator_sha256_s', warm['shader service check'])
+        self.recorded_library.write_bytes(self.recorded_library.read_bytes())
+        _, changed = verify()
+        libs = changed['Metal library verification']
+        self.assertEqual((libs['hits'], libs['fallback_sha256'], libs['writes']), (1, 1, 1))
+
+    def test_seed_ctime_alone_still_requires_a_digest_at_package_time(self):
+        package.verify_shader_resources(self.tree)
+        receipt = self.seed.with_name('oot.verified.json')
+        saved = json.loads(receipt.read_bytes())
+        # A link to the old seed can disappear after preparation records the identity.
+        saved['files'][self.source.name][4] -= 1
+        receipt.write_text(json.dumps(saved))
+        shared = package.build_helpers()
+        with redirect_stdout(io.StringIO()) as output, mock.patch.object(shared, 'sha256', wraps=shared.sha256) as digest:
+            package.verify_shader_resources(self.tree)
+            digest.assert_called_once_with(self.source)
+        self.assertRegex(output.getvalue(), r'shader seed verification: .*fallback_sha256=1 ctime_only=1 ')
+        self.assertEqual(json.loads(receipt.read_bytes())['files'][self.source.name][4], self.source.stat().st_ctime_ns)
+
+    def test_failed_hash_is_reported_and_does_not_replace_the_verification_record(self):
+        package.verify_shader_resources(self.tree)
+        receipt = self.libs / 'libraries-verified.json'
+        old = receipt.read_bytes()
+        self.recorded_library.write_bytes(b'corrupt')
+        with redirect_stdout(io.StringIO()) as output, self.assertRaisesRegex(ValueError, 'damaged Metal library'):
+            package.verify_shader_resources(self.tree)
+        self.assertEqual(receipt.read_bytes(), old)
+        self.assertRegex(output.getvalue(), r'Metal library verification: .*fallback_sha256=1 .*writes=0 .*complete=0')
 
     def test_incomplete_libraries_are_not_packaged(self):
         self.library_metadata['complete']=False

@@ -96,14 +96,11 @@ games macOS knows (LaunchServices) and that is still there, plus those in the ap
 time, so a look takes well under a second; the window shows the last look (`Builder/installed.json`) at once and brings
 it up to date, and only the very first look has the cards waiting. A card opens its actions:
 Start game, which is disabled during launch and while the game is running, and becomes available after it exits. There
-is one update button named after the
-fastest update that fits (**Express update**, **Fast update**, or **Full build**,
-which opens the build steps with that game chosen), and for Tears
-of the Kingdom and Breath of the Wild their pages (Settings, Mods, Controls, Storage, Saves), which open under those
-buttons (pressed again, they close). An
-update running, or one another program started, shows its progress there. **Update** needs no
-game files or keys: it runs the express update, or the fast one (`--seed`) when the startup shaders must be made again,
-in place, with the work folder the app records. When only a full build fits, it says why and asks for the game files.
+is one **Update** button for both in-place plans. The Launcher uses the recorded work folder and reuses matching
+shaders (`express`). When it needs to prepare shaders again (`fast`, with `--seed`), the card explains that this can
+take longer and requires no new import. **Full build** opens the build steps for the game when files are needed.
+An up-to-date or blocked app shows its status without an update button. A title-only app also has a separate
+**Fill in shaders** action. Progress appears on the home page, including for a job started from the command line.
 
 The build steps (a card's plus; or files given to the app, `open -a` or the Dock) are three numbered steps, top to
 bottom; a step is dimmed until the one above it is done.

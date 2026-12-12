@@ -68,10 +68,13 @@ class Words:
     def say(self, e):
         kind = e.get('event')
         if kind == 'plan':
-            how = {'express': t('express update', '极速更新'), 'fast': t('fast update', '快速更新'),
+            how = {'express': t('update', '更新'), 'fast': t('update', '更新'),
                    'full': t('full build', '完整打包')}.get(e.get('kind'), e.get('kind'))
             print(t(f'{how} of {e["app"]}; work folder {e["work"]}; log {e["log"]}',
                     f'{how}：{e["app"]}；工作目录 {e["work"]}；日志 {e["log"]}'), flush=True)
+            if e.get('kind') == 'fast':
+                print(t('Preparing shaders again may take longer. No need to import the game files again.',
+                        '需要重新准备着色器，更新可能较慢。无需重新导入游戏文件。'), flush=True)
         elif kind == 'stage':
             print(f'== {e.get("index")}/{e.get("total")} {e.get("name")}: {e.get("text")}', flush=True)
         elif kind == 'step':
@@ -198,7 +201,7 @@ def cmd_migrate(a):
     if not a.apply or report['done']:
         return 0 if report['done'] else 1
     def run_update(app, work):
-        print(t(f'== recording {work} in {app} (express update)', f'== 把 {work} 记进 {app}（极速更新）'), flush=True)
+        print(t(f'== recording {work} in {app} during update', f'== 更新时把 {work} 记进 {app}'), flush=True)
         return build_job.start({'update': app, 'work': work}, Words(a.json), HISTORY, source=a.source)
     for what, result in migrate.apply(report, run_update):
         print(f'{what}: {result}')

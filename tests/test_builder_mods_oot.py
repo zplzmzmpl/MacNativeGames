@@ -149,12 +149,17 @@ class Code(Base):
         request = {'plan': plan, 'app': str(self.app)}
         work = self.tmp / 'work'
         with (patch('tools.builder_jobs.build_job.repo.build_app') as builder,
-              patch('tools.builder_jobs.build_job.express_plan', return_value={'kind': 'express', 'work': work, 'game': 'oot'}),
+              patch('tools.builder_jobs.build_job.express_plan') as choose,
               patch.dict(os.environ, MNG_HOME=str(self.tmp / 'home'))):
             builder.return_value.default_work.return_value = (work, '')
+            choose.return_value = {'kind': 'fast', 'work': work, 'game': 'oot'}
             self.assertEqual(build_job.command(request)[4], 'full')
+            choose.assert_not_called()
             _, record = code_mods.compose(plan, self.tmp / 'home')
             record(self.app)
+            command = build_job.command(request)
+            self.assertEqual((command[4], command[1]), ('fast', [str(self.app), '--seed']))
+            choose.return_value['kind'] = 'express'
             self.assertEqual(build_job.command(request)[4], 'express')
             mod_code.set_code(self.library, mod_id, False, mod_library.validation(self.library, mod_id))
             mod_library.save(self.library)

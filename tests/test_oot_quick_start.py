@@ -240,8 +240,11 @@ class ShaderMode(unittest.TestCase):
         text = (GAME / 'build.py').read_text()
         # the pipeline cache: one per kind, kept across chains (test_oot_archive_lists.CacheKeptAcrossChains)
         self.assertEqual(self.build.pipeline_cache(tree, '-title'), tree / 'archive-title')
+        bundles = tree / 'build/shader-bundles'
+        self.assertEqual(self.build.shader_bundle_path(tree, full[2]), bundles / 'ShaderData-oot.bundle')
+        self.assertEqual(self.build.shader_bundle_path(tree, title[2]), bundles / 'ShaderData-oot-title.bundle')
         for used in ("cache=pipeline_cache(folder,suffix)","target=tree/f'build/pipelines{suffix}'",
-                     "bundle=tree/f'build/shader-bundles/ShaderData-oot{suffix}.bundle'", "'--output',seed,", "'--out',libraries,"):
+                     "'--output',seed,", "'--out',libraries,"):
             self.assertIn(used, text)
 
     def test_a_title_update_needs_no_earlier_seed(self):

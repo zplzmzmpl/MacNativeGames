@@ -43,7 +43,7 @@ final class Model: ObservableObject {
     @Published var updating: String?     // the installed app being updated (its progress shows in its list)
     /// Use the phase to detect active work. `updating` also identifies the app for the last job's result and log.
     var jobRunning: Bool { phase == .building || phase == .cancelling }
-    @Published var kind = "full"         // express, fast or full: what the running job does
+    @Published var kind = ""             // The job's plan event selects express, fast, full or shaders.
     @Published var page = "home"         // the page shown: home (the games) or build
     @Published var homeGame: String?
     private var jobGameId: String?       // the running job's game (its 'plan' event)
@@ -340,6 +340,7 @@ final class Model: ObservableObject {
         } catch {
             failure = nil; lines = [error.localizedDescription]; phase = .failed; return
         }
+        kind = ""
         phase = .building; stage = ""; stageText = ""; step = ""; fraction = 0; left = nil; elapsed = 0; lines = []; failure = nil
         stageNumber = nil; stepIndex = 0; stepsLast = nil; stepCount = nil; stepLeft = nil
         do {
@@ -367,6 +368,7 @@ final class Model: ObservableObject {
         externalPid = pid_t(pid); externalSource = r["source"] as? String ?? "?"; startedHere = false
         eventsPath = r["events"] as? String; offset = 0; pending = Data()
         updating = r["app"] as? String ?? externalSource
+        kind = r["kind"] as? String ?? ""
         phase = .building; stage = ""; stageText = ""; step = ""; fraction = 0; left = nil; elapsed = 0; lines = []
         stageNumber = nil; stepIndex = 0; stepsLast = nil; stepCount = nil; stepLeft = nil
         failure = nil; note = ""

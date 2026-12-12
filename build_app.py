@@ -165,29 +165,71 @@ def verification_records(path):
     return files if record.get('schema') == 1 and isinstance(files, dict) else {}
 
 
-def checked_file_record(path, expected, prior):
+class VerificationStats:
+    def __init__(self):
+        self.stat_calls = self.hits = self.hashes = self.ctime_only = 0
+        self.stat_time = self.hash_time = 0.0
+
+
+def checked_file_record(path, expected, prior, *, stats=None):
     """A verified identity and digest, or None for a missing or mismatched file."""
+    if stats is None:
+        stats = VerificationStats()
     try:
-        info = path.stat()
-        if stat.S_ISREG(info.st_mode):
-            entry = file_identity(info) + [expected]
-            if entry == prior or sha256(path) == expected:
-                return entry
+        stats.stat_calls += 1
+        start = time.monotonic()
+        try:
+            info = path.stat()
+        finally:
+            stats.stat_time += time.monotonic() - start
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        entry = file_identity(info) + [expected]
+        if entry == prior:
+            stats.hits += 1
+            return entry
+        # Dropping old hard links can change ctime alone. This still needs a full digest.
+        if isinstance(prior, list) and prior[:4] == entry[:4] and prior[5:] == entry[5:]:
+            stats.ctime_only += 1
+        stats.hashes += 1
+        start = time.monotonic()
+        try:
+            return entry if sha256(path) == expected else None
+        finally:
+            stats.hash_time += time.monotonic() - start
     except FileNotFoundError:
-        pass
-    return None
+        return None
 
 
 def verify_files(folder, expected, label, *, record=None):
     record = record or folder.with_name(folder.name + '.verified.json')
+    count = len(expected)
+    start = time.monotonic()
     known = verification_records(record)
+    read_time = time.monotonic() - start
+    stats = VerificationStats()
     verified = {}
-    for name, digest in expected.items():
-        if Path(name).name != name or not (entry := checked_file_record(folder / name, digest, known.get(name))):
-            raise ValueError(f'damaged {label}: {name}')
-        verified[name] = entry
-    if verified != known:
-        write_json_atomic(record, {'schema': 1, 'files': verified})
+    write_start = None
+    complete = False
+    try:
+        for name, digest in expected.items():
+            if Path(name).name != name:
+                raise ValueError(f'damaged {label}: {name}')
+            entry = checked_file_record(folder / name, digest, known.get(name), stats=stats)
+            if not entry:
+                raise ValueError(f'damaged {label}: {name}')
+            verified[name] = entry
+        if verified != known:
+            write_start = time.monotonic()
+            write_json_atomic(record, {'schema': 1, 'files': verified})
+        complete = True
+    finally:
+        end = time.monotonic()
+        write_time = end - write_start if write_start is not None else 0
+        print(f'   {label} verification: files={count} stat={stats.stat_calls} stat_s={stats.stat_time:.3f} '
+              f'hits={stats.hits} fallback_sha256={stats.hashes} ctime_only={stats.ctime_only} hash_s={stats.hash_time:.3f} '
+              f'record_entries={len(known)} read_s={read_time:.3f} writes={int(complete and write_start is not None)} '
+              f'write_s={write_time:.3f} total_s={end-start:.3f} complete={int(complete)}', flush=True)
 
 
 def seed_digests(seed):

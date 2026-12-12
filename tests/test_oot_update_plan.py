@@ -18,7 +18,8 @@ import update_runtime  # noqa: E402
 def oot_app(root, work):
     app = root / 'Ocarina of Time.app'
     (app / 'Contents').mkdir(parents=True)
-    (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': 'OcarinaOfTime', 'MNGWorkFolder': str(work)}))
+    (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
+        'CFBundleExecutable': 'OcarinaOfTime', 'CFBundleIdentifier': 'org.macnativegames.oot', 'MNGWorkFolder': str(work)}))
     return app
 
 
@@ -133,15 +134,15 @@ class OcarinaPlan(unittest.TestCase):
                         result = update_runtime.plan(app, check_current=True)
                         self.assertEqual(result['kind'], expected, result)
                         self.assertEqual(update_runtime.plan(app)['kind'], 'express')
+                        with mock.patch.object(update_runtime, 'oot_update_blocker', side_effect=['missing seed', '']):
+                            result = update_runtime.plan(app, check_current=True)
+                            self.assertEqual(result['kind'], 'current' if expected == 'current' else 'fast')
 
     def test_launcher_refuses_a_repeat_request_from_an_outdated_card(self):
         from tools.builder_jobs import build_job
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             app = oot_app(root, root / 'work')
-            plist = app / 'Contents/Info.plist'
-            info = plistlib.loads(plist.read_bytes())
-            plist.write_bytes(plistlib.dumps(dict(info, CFBundleIdentifier='org.macnativegames.oot')))
             with mock.patch.object(build_job, 'express_plan',
                                    return_value={'kind': 'current', 'reason': 'Up to date'}) as chosen:
                 with self.assertRaisesRegex(build_job.Refused, 'Up to date'):
@@ -160,8 +161,59 @@ class OcarinaPlan(unittest.TestCase):
             with mock.patch.object(update_runtime, 'oot_update_blocker', side_effect=answer):
                 plan = update_runtime.plan(app)
             self.assertEqual(plan['kind'], 'fast', plan)
-            self.assertIn('translated again from the work folder', plan['reason'])
+            self.assertIn('prepared again from the work folder', plan['reason'])
             self.assertNotIn('full build', plan['reason'])
+
+    def test_launcher_routes_both_update_plans_and_keeps_the_work_override(self):
+        from tools.builder_jobs import build_job, repo
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / 'work'
+            app = oot_app(Path(tmp), work)
+            for kind, flags in (('express', []), ('fast', ['--seed'])):
+                for moved in (False, True):
+                    selected = work.with_name('moved') if moved else work
+                    request = {'update': str(app)}
+                    override = str(selected) if moved else None
+                    if moved:
+                        request['work'] = override
+                    plan = dict(kind=kind, work=str(selected), game='oot')
+                    with (self.subTest(kind=kind, moved=moved),
+                          mock.patch.object(build_job, 'express_plan', return_value=plan) as choose):
+                        argv = [str(app), *flags] + (['--work', override] if moved else [])
+                        self.assertEqual(build_job.command(request), (repo.UPDATE_RUNTIME, argv, selected, app, kind, 'oot'))
+                        choose.assert_called_once_with(app, sys.executable, override, quick=False, check_current=not moved)
+
+    def test_full_and_error_are_refused_and_filling_shaders_has_its_own_command(self):
+        from tools.builder_jobs import build_job, repo
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / 'work'
+            app = oot_app(Path(tmp), work)
+            for kind in ('full', 'error'):
+                blocked = dict(kind=kind, reason='blocked')
+                with self.subTest(kind=kind), mock.patch.object(build_job, 'express_plan', return_value=blocked):
+                    with self.assertRaisesRegex(build_job.Refused, 'blocked'):
+                        build_job.command({'update': str(app)})
+            with mock.patch.object(build_job, 'express_plan', return_value=dict(kind='fast', game='oot', work=str(work))):
+                self.assertEqual(build_job.command({'update': str(app), 'shaders': True}),
+                                 (repo.SHADER_UPDATE, [str(app)], work, app, 'shaders', 'oot'))
+
+    def test_cli_keeps_the_raw_plan_and_explains_fast_updates(self):
+        import io
+        import json
+        import os
+        from tools.builder_jobs.text_cli import Words
+        for kind in ('express', 'fast'):
+            event = json.dumps(dict(event='plan', kind=kind, app='oot.app', work='/work', log='/log'))
+            with (self.subTest(kind=kind), mock.patch.dict(os.environ, MNG_LANG='zh'),
+                  mock.patch('sys.stdout', new_callable=io.StringIO) as out):
+                Words().write(event)
+                self.assertTrue(out.getvalue().startswith('更新：oot.app'))
+                for hint in ('重新准备着色器', '可能较慢', '无需重新导入游戏文件'):
+                    self.assertEqual(hint in out.getvalue(), kind == 'fast')
+                out.seek(0)
+                out.truncate()
+                Words(raw=True).write(event)
+                self.assertEqual(out.getvalue().strip(), event)
 
 
 class OotNeedsMetal(unittest.TestCase):
@@ -226,6 +278,20 @@ class FastUpdateBlocker(unittest.TestCase):
             with mock.patch.object(build, 'sha', side_effect=lambda p: expected[Path(p).name]):
                 self.assertIn('translation chain', build.update_blocker(work, 'full'))
                 self.assertEqual(build.update_blocker(work, 'full', remake=True), '')
+
+    def test_a_missing_seed_can_be_rebuilt_but_different_code_mods_still_block_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build, work, expected = self.work_folder(Path(tmp))
+            app = oot_app(Path(tmp), work)
+            seed = build.shader_dirs(work / 'oot')[0]
+            (seed / 'seed-manifest.json').unlink()
+            with mock.patch.object(build, 'sha', side_effect=lambda p: expected[Path(p).name]):
+                self.assertIn('is missing', build.update_blocker(work, app=app))
+                self.assertEqual(build.update_blocker(work, remake=True, app=app), '')
+                installed = app / 'Contents/Resources/totk/rewritten/oot'
+                installed.mkdir(parents=True)
+                (installed / build.MOD_EDITS).touch()
+                self.assertIn('different code mods', build.update_blocker(work, remake=True, app=app))
 
     def test_the_fast_update_still_needs_the_game_files_and_the_rewritten_modules(self):
         with tempfile.TemporaryDirectory() as tmp:

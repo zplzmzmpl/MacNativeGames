@@ -79,7 +79,7 @@ To start in fullscreen, run `open -a "The Legend of Zelda - Ocarina of Time" --a
 
 ## Update the app
 
-Quit the game and connect the external drive if it holds the build work folder. Open **MNG Launcher** and choose the express update on the Ocarina of Time card. Launcher reuses the build cache and prompts for the original files if it needs a full build. Your saves and settings are preserved.
+Quit the game and connect the external drive if it holds the build work folder. Open **MNG Launcher** and choose **Update** on the Ocarina of Time card. Preparing shaders again may take longer, but you won't need to import the game files again. If the card shows **Full build**, follow the prompts to import your original v131072 files. Your saves and settings are preserved.
 
 Launcher uses its bundled source. To apply a new commit from this fork, install a Launcher build that includes it. [Launcher update workflow](../../../README.md#安装与更新)
 
@@ -87,7 +87,7 @@ Launcher uses its bundled source. To apply a new commit from this fork, install 
 
 Open Mods from Ocarina of Time's card in MNG Launcher and add a folder or archive for v131072. For RomFS mods, enable the mods, quit the game, and select Apply mods. The set loads on the next launch and takes precedence over a separate keyboard icon preset.
 
-To use `.pchtxt`, `.ips`, or `.ips32` patches for `main`, enable the mod's code and run a full build with your original v131072 `.nup` or dump folder. Run another full build after switching the code off. Express and fast updates preserve the code already installed. From the command line, `--mod <folder>` merges patches from the folder's `exefs/` directory. Apply RomFS changes separately in MNG Launcher.
+To use `.pchtxt`, `.ips`, or `.ips32` patches for `main`, enable the mod's code and run a full build with your original v131072 `.nup` or dump folder. Run another full build after switching the code off. **Update** preserves the code already installed. From the command line, `--mod <folder>` merges patches from the folder's `exefs/` directory. Apply RomFS changes separately in MNG Launcher.
 
 ## When the build stops
 

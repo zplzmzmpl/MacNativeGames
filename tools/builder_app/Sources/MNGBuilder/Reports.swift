@@ -55,11 +55,25 @@ struct InstalledReport: Codable {
         let name: String
         let game: String?
         let version: String?
-        let kind: String        // express, fast, full or error (update_runtime.py --plan)
+        let kind: String        // express, fast, full, current or error (update_runtime.py --plan)
         let reason: String
         let work: String?
         let commit: String?
-        let shaders: String?    // "title": a quick app (only the title's shaders), offered 补全着色器
+        let shaders: String?
+        var offersShaderCompletion: Bool { shaders == "title" }
+
+        enum Action { case update, fullBuild }
+
+        // Cached reports can still have technical reasons from an older Launcher.
+        var updateCard: (status: String, detail: String?, action: Action?) {
+            switch kind {
+            case "express": return (T.updateAvailable, nil, .update)
+            case "fast": return (T.updateAvailable, T.rebuildShaders, .update)
+            case "full": return (T.needsFullBuild, reason, .fullBuild)
+            case "current": return (T.upToDate, reason, nil)
+            default: return (T.cannotUpdate, reason, nil)
+            }
+        }
     }
     let apps: [App]
 }

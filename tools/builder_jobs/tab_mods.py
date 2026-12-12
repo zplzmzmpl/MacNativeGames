@@ -57,9 +57,9 @@ TEXT = {
                   '打开了代码的模组：{names}。下一次在打包页用 1.4.3 更新文件完整打包时会合进去（极速更新不会）。'),
     'code_other_build': ('These code mods are for 1.4.3: take their code out in the Mods tab, or build with the 1.4.3 '
                          'update.', '这些代码模组是给 1.4.3 的：在模组页关掉它们的代码，或用 1.4.3 更新文件打包。'),
-    'code_line.oot': ('Code switched on: {names}. The next full build on the Build page merges it (an express update '
-                      'keeps the code of the last full build).',
-                      '打开了代码的模组：{names}。下一次在打包页完整打包时会合进去（极速更新沿用上次完整打包的代码）。'),
+    'code_line.oot': ('Code switched on: {names}. The next full build on the Build page merges it. '
+                      'Update keeps the code from the last full build.',
+                      '已开启代码的模组有 {names}。下次在打包页完整打包时会合入这些代码。「更新」沿用上次完整打包的代码。'),
     'code_other_build.oot': ('A code mod is for another version of the game (Ocarina of Time v131072 is supported): take '
                              'its code out on the Mods page.',
                              '有代码模组是给游戏别的版本的（这里支持时之笛 v131072）：在模组页关掉它的代码。'),

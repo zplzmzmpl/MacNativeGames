@@ -239,7 +239,8 @@ class StorageTab(unittest.TestCase):
         app, work, build = self.oot()
         state = tabs.call('storage', 'state', app, home=self.home)['result']['folders'][0]
         self.assertTrue(state['prunable'])
-        self.assertIn('express', state['note'])
+        self.assertIn('keeps everything needed for updates', state['note'])
+        self.assertNotIn('express', state['note'])
         with mock.patch('subprocess.Popen') as detached:                    # the background delete, not run here
             answer = tabs.call('storage', 'safe_clean', app, home=self.home)
         self.assertTrue(answer['ok'], answer)

@@ -153,13 +153,9 @@ def folder_view(ctx, folder):
                  '清理之后，下次更新会重新生成（更慢）；还需要打包文件的旧 App，或快速更新（--seed），要重新提供游戏文件和'
                  '密钥（完整打包）。只在反正要重新打包时再清理（docs/install.md 的 Folders 一节）。')
         if pruner(ctx)[0] is not None:   # the page's button is the safe clean, not this one (user 2026-11-18)
-            note = t('It holds the extracted game files, translated shaders, pipeline caches and logs of the build, which '
-                     'an update reuses. Free space safely removes only what earlier builds left that no later build or '
-                     'express update reads (old translations, replaced shader bundles and libraries, old pipeline '
-                     'folders), as each build does when it ends; the next update is still an express one.',
-                     '里面是打包解出的游戏文件、翻译好的着色器、管线缓存和日志，更新会接着用。安全清理空间只删除以前的打包留下、'
-                     '以后的打包和极速更新都不再读的东西（旧的翻译、被换下的着色器包和库、旧的管线文件夹），和每次打包结束时'
-                     '做的一样；下次更新照样是极速更新。')
+            note = t('This folder holds the extracted game files, shaders, pipeline caches and build logs. '
+                     'Free space safely removes only obsolete files and keeps everything needed for updates.',
+                     '这里保存解出的游戏文件、着色器、管线缓存和打包日志。「安全清理空间」只删除过期文件，保留更新需要的数据。')
         label = t('Build cache (work folder)', '打包缓存（工作文件夹）')
     elif folder == 'shader':
         path, kind = shader_folder(ctx), 'shader'
@@ -339,10 +335,10 @@ def safe_clean(ctx, folder='work'):
     shown = [str(p.relative_to(tree)) for p in moved]
     if moved:
         message = t(f'Moved out {len(moved)} folders no later build reads ({", ".join(shown[:4])}{" …" if len(shown) > 4 else ""}); '
-                    'they are being deleted in the background, which can take several minutes. Express updates are '
+                    'they are being deleted in the background, which can take several minutes. Updates are '
                     'not affected.',
                     f'移出了 {len(moved)} 个以后的打包不再读的文件夹（{"、".join(shown[:4])}{" …" if len(shown) > 4 else ""}），'
-                    '正在后台删除，可能要几分钟。极速更新不受影响。')
+                    '正在后台删除，可能要几分钟。更新不受影响。')
     elif module.trash_folders(tree):
         message = t('Nothing new to remove; what an earlier clean moved out is being deleted in the background.',
                     '没有新的可删内容；之前移出的文件正在后台删除。')

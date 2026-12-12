@@ -2,7 +2,7 @@
 """Update the installed macOS app for Ocarina of Time without importing the game again.
 
 With a matching work folder, the express update reuses the prepared shaders.
-The fast update (--seed) translates them again when the translation chain changes.
+The fast update (--seed) prepares them again when the previous seed cannot be reused.
 Use --plan to report which update fits without changing the app.
 """
 import argparse, json, os, plistlib, re, struct, subprocess, sys, time
@@ -587,7 +587,7 @@ def replace_native_5k(res, action, made, version='v143'):
 def oot_update_blocker(folder, app=None, remake=False):
     """Why Ocarina of Time's update cannot run with this work folder ('' when it can): games/oot/build.py update_blocker,
     the checks its update_runtime makes before it touches anything, for the shaders the App carries (shader_mode: a
-    quick App's update keeps only the title's). remake: the fast update's (--seed), which translates every shader again."""
+    quick App's update keeps only the title's). With --seed the previous shader seed may be missing or incompatible."""
     import importlib.util
     spec = importlib.util.spec_from_file_location('oot_build_plan', build_app.REPO / 'games/oot/build.py')
     module = importlib.util.module_from_spec(spec)
@@ -647,8 +647,8 @@ def plan(app, work=None, *, check_current=False):
                                    '已是最新，当前源码、着色器和管线清单均已应用。'),
                       **details)
     if fast:
-        return result('fast', 'Ocarina of Time: the startup shaders are of another translation chain or translator: every shader '
-                      'is translated again from the work folder (no game files or keys)', **details)
+        return result('fast', 'Ocarina of Time: shaders need to be prepared again from the work folder. '
+                      'This may take longer. No need to import the game files again.', **details)
     return result('express', 'Ocarina of Time: its shaders are of this repository\'s translation chain and its modules this repository\'s rewrites',
                   **details)
 
@@ -679,7 +679,7 @@ def main(argv):
     ap.add_argument('--work', type=Path, help='override the work folder recorded by the app')
     ap.add_argument('--plan', action='store_true', help='report which update fits as JSON without changing the app')
     ap.add_argument('--check-current', action='store_true', help='with --plan, report a current app as up to date')
-    ap.add_argument('--seed', action='store_true', help='translate the startup shaders again from the verified work folder')
+    ap.add_argument('--seed', action='store_true', help='allow preparing shaders again from the verified work folder')
     ap.add_argument('--list', type=Path, help='override the shared shader list')
     args = ap.parse_args(argv)
     if args.plan:

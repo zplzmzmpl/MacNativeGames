@@ -428,12 +428,16 @@ struct GameActions: View {
                         }
                     }
                 }
+                let update = app.updateCard
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(app.name) \(T.version(app.version))").font((wide ? Font.callout : .caption).weight(.semibold)).lineLimit(2)
                         .help(app.app)   // where the app is
-                    Text(T.kind(app.kind)).font((wide ? Font.callout : .caption2).weight(.semibold))
-                        .foregroundStyle(app.kind == "express" || app.kind == "fast" ? .green : .secondary)
-                    if app.kind != "express" { Text(app.reason).font(wide ? .caption : .caption2).foregroundStyle(.secondary).lineLimit(4) }
+                    Text(update.status).font((wide ? Font.callout : .caption2).weight(.semibold))
+                        .foregroundStyle(update.action == .update ? .green : .secondary)
+                    if let detail = update.detail, !detail.isEmpty {
+                        Text(detail).font(wide ? .caption : .caption2).foregroundStyle(.secondary)
+                            .lineLimit(update.action == .update ? nil : 4).help(detail)
+                    }
                 }
                 if !wide {   // the start, first on the narrow back (opened: the bottom-right corner, body)
                     startButton
@@ -451,17 +455,17 @@ struct GameActions: View {
                 }
                 if !saverNote.isEmpty { Text(saverNote).font(.caption2).foregroundStyle(.secondary) }
                 let busy = model.jobRunning
-                switch app.kind {
-                case "express", "fast":
-                    Button { model.update(app) } label: { Text(T.updateButton(app.kind)).frame(maxWidth: .infinity) }
+                switch update.action {
+                case .update:
+                    Button { model.update(app) } label: { Text(T.updateGame).frame(maxWidth: .infinity) }
                         .buttonStyle(.borderedProminent).disabled(busy)
-                case "full":
-                    Button { if let game = app.game { model.buildGame(game) } } label: { Text(T.updateButton(app.kind)).frame(maxWidth: .infinity) }
+                case .fullBuild:
+                    Button { if let game = app.game { model.buildGame(game) } } label: { Text(T.fullBuild).frame(maxWidth: .infinity) }
                         .buttonStyle(.borderedProminent).disabled(busy)
-                default:
+                case nil:
                     EmptyView()
                 }
-                if app.shaders == "title" {
+                if app.offersShaderCompletion {
                     Button { model.updateShaders(app) } label: { Text(T.fillShaders).frame(maxWidth: .infinity) }
                         .buttonStyle(.borderedProminent).disabled(busy)
                     Text(T.quickApp).font(.caption2).foregroundStyle(.secondary)

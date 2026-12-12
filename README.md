@@ -15,7 +15,7 @@
 | --- | --- | --- |
 | 维护范围 | 专注 Apple Silicon macOS 桌面版《时之笛》，Launcher 只有这一款游戏。 | 多游戏项目，部分游戏也有 iPhone 和 iPad 构建。 |
 | Launcher | 仓库内维护《时之笛》专用的 SwiftUI 界面，可用现有 Launcher 作模板在本机重打包。更新或补全着色器后留在游戏卡片，玩家自行启动。 | 提供多游戏 Launcher 和签名、公证的正式发行版。由 Launcher 发起的打包任务完成后会自动打开游戏。 |
-| 着色器和管线 | ShaderData 的种子和 Metal 库分片按文件名、内容摘要和布局独立复用。运行时、管线清单和本机环境均匹配且签名通过时，极速更新可整包复用 Metal 管线。需要更新时只替换变化的归档。 | 同样提供极速更新、快速更新和完整打包，也复用工作目录中的着色器与管线缓存。 |
+| 着色器和管线 | ShaderData 的种子和 Metal 库分片按文件名、内容摘要和布局独立复用。运行时、管线清单和本机环境均匹配且签名通过时，更新可整包复用 Metal 管线。需要更新时只替换变化的归档。 | 提供极速更新、快速更新和完整打包，也复用工作目录中的着色器与管线缓存。 |
 | 外接卷与内嵌数据 | 内嵌 GameData 与工作目录的签名数据包匹配时，优先在游戏 App 所在的 APFS 卷上克隆，避免重新从外接工作卷复制整份 RomFS。 | 支持内嵌或独立存储。内嵌时，从工作目录复制签名数据包，同在一个 APFS 卷时可以克隆。 |
 | 封面和图标 | Launcher 卡片与 macOS 游戏图标使用仓库中的 `local-assets/covers/oot.jpg`。图标在构建 Launcher 时预先生成。 | Launcher 封面从 GameTDB 下载，游戏 App 图标在各游戏的打包流程中生成。 |
 | Launcher 打包 | 运行时构建输入一致且产物通过 SHA-256 和签名校验时，复用上一版的运行时和配套工具。新 manifest 绑定当前源码提交。 | 在发布源码快照中重新构建预编译程序，并在 manifest 中绑定源码提交和二进制哈希。 |
@@ -32,14 +32,21 @@
 
 | 卡片显示 | 操作 |
 | --- | --- |
-| **极速更新** | 直接更新。Launcher 复用游戏数据和仍匹配的着色器，按随附清单补齐缺少的着色器并更新运行时和管线。 |
-| **快速更新** | 直接更新，并为重新准备着色器预留时间。 |
+| **更新** | 无需重新导入游戏文件。Launcher 会复用工作目录里的游戏数据和仍匹配的着色器，按随附清单更新运行时、着色器和管线。若卡片提示需要重新准备着色器，更新可能较慢。 |
 | **完整打包** | 按提示导入自己的 v131072 游戏导出，沿用现有 App 位置和工作目录。 |
 | **已是最新** | 已装的游戏与 Launcher 随附的源码和清单匹配，可以直接启动。 |
 
 更新完成后点「启动游戏」，确认能进入标题并读取原存档。失败时通过「打开日志」定位具体步骤，解决后沿用同一工作目录重试。
 
-极速更新会在日志中分别记录 ShaderData 种子和 Metal 库分片的复用数、重写数及耗时。仅预热清单或构建元数据变化时，两组分片都可复用。需要更新的 ShaderData 包先在临时目录签名并通过严格校验，再发布到工作目录。
+「更新」由 Launcher 自动选择复用着色器（`express`）或从工作目录重新准备（`fast`，对应 `--seed`）。快速版另有「补全着色器」，可以把仅带标题画面等启动着色器的 App 补成完整版。更改代码模组后，需要在打包页完整打包才能应用更改。
+
+在 `~/Library/Logs/MacNativeGames/builder-app-oot-*.log` 查看更新耗时。时间字段以秒为单位。
+
+- `shader resources checked` 包括清单、上下文、仓库与工作目录两份翻译器的 SHA-256，以及文件校验。`warm-up lists resolved` 单独计时。
+- `shader seed verification` 和 `Metal library verification` 分别记录文件身份检查次数和耗时（`stat`、`stat_s`）、命中数（`hits`）、回退哈希（`fallback_sha256`、`hash_s`）及验证记录读写（`read_s`、`writes`、`write_s`）。
+- `ctime_only` 是回退哈希中仅状态变更时间有变化的文件数。后台删除旧种子的硬链接也可能造成这种变化。打包仍会重新核对这些文件的 SHA-256。
+
+ShaderData 种子和 Metal 库分片的复用数、重写数及耗时也分别记入日志。仅预热清单或构建元数据变化时，两组分片都可复用。需要更新的 ShaderData 包先在临时目录签名并通过严格校验，再发布到工作目录。
 
 [中文安装和排错文档](games/oot/docs/install.zh-CN.md) · [游戏功能与设置](games/oot/README.md) · [构建本机 Launcher](#构建本机版-launcher)
 
@@ -182,6 +189,11 @@ TMPDIR="$(getconf DARWIN_USER_TEMP_DIR)" open -n "/Applications/MNG Launcher.app
   uv pip install --python ../.venv/bin/python \
     -r games/totk/requirements.txt -r games/oot/requirements.txt
   make check PYTHON='uv run --offline --python ../.venv/bin/python python -B'
+  uv run --offline --python ../.venv/bin/python python -B -m unittest discover -s games/oot/tests
+  xcrun swift test --package-path tools/builder_app \
+    --scratch-path "$check_root/swift" --cache-path "$check_root/swift-cache" \
+    --config-path "$check_root/swift-config" --security-path "$check_root/swift-security" \
+    -Xswiftc -module-cache-path -Xswiftc "$check_root/swift-modules"
   cd -
   git worktree remove "$check_root/source"
   find -P "$check_root" -depth -delete
