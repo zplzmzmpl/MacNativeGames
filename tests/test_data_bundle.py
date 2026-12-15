@@ -84,6 +84,10 @@ class DataBundle(unittest.TestCase):
         shown = subprocess.run(['codesign', '-d', '-r-', app], capture_output=True, text=True).stdout
         self.assertIn('designated => identifier "test.data.app"', shown)
         self.assertNotIn('cdhash', shown)
+        (res / 'added-after-signing.txt').write_text('unexpected resource')
+        with self.assertRaisesRegex(build_app.BuildError, 'codesign .*added-after-signing.txt'):
+            build_app.install_app(app, self.root / 'Installed.app')
+        self.assertFalse((self.root / 'Installed.app').exists())
 
     def test_unchanged_game_data_is_cloned_from_the_installed_app(self):
         bundle, _ = self.make()

@@ -1,5 +1,13 @@
 # 更新记录
 
+## 2026-12-15 · 《时之笛》构建诊断、管线缓存与本机版 Launcher 1.2.2
+
+- 打包、更新和补全着色器失败时会显示出错步骤、日志路径和可用的日志尾部。Launcher 能打开 Metal 编译失败指向的日志，App 和 ShaderData 的签名校验失败会显示 codesign 的诊断。 [步骤日志](https://github.com/ly05010419/MacNativeGames/commit/b3dc488c902470bfc41cf96a5ff91187aae35c42) · [日志路径识别](https://github.com/ly05010419/MacNativeGames/commit/e47a9f36101ff3f9bedd3baeeb54d9debc1edccc) · [签名诊断](https://github.com/ly05010419/MacNativeGames/commit/781a5567d301e146b689615567a44e2eb7dc2392)
+- 同步两批《时之笛》清单，共 258 条常规渲染管线、6 条 Tile 读取管线、10 条计算管线和 17 条网格管线。保留原有记录及顺序。 [12 月 13 日](https://github.com/ly05010419/MacNativeGames/commit/dbb54c9dedb3dd61bdeba37ce437d30ba93c388c) · [12 月 14 日](https://github.com/ly05010419/MacNativeGames/commit/d16180d301fb4dff2ec787743f249c22bd530648)
+- Metal 编译选项相同时，编译器升级仅补编缺失或损坏的库。当前编译器写入 `compiler.txt`，库文件和摘要相同时可复用 ShaderData 签名和管线校验结果。选项变化会保留旧库目录并重编。 [上游库复用](https://github.com/ly05010419/MacNativeGames/commit/cb95aff660ed2d27962e81e2043adddaf8fa871d)
+- 翻译链或上下文变化后，新 `rt-*` 目录缺少 Metal 4 归档时，会把最近更新的同卷 `pipelines-mtl4/` 归档连同索引一起重命名迁入。 [上游缓存迁移](https://github.com/ly05010419/MacNativeGames/commit/6959696b7deadd35a2682fd7809ea6a2450a3a83)
+- `make check` 的 1,104 项 Python 测试中，1,087 项通过、16 项跳过、1 项为预期失败。14 项 C 检查、84 项 OoT 测试和 3 项 Launcher Swift 测试通过。291 条新增管线均通过清单校验，并能用合成索引解析。用本机 Metal 编译器和已签名的测试包模拟升级，确认版本变化时沿用原签名，损坏一个库时只补编该库。真实游戏更新和启动待实测。
+
 ## 2026-12-12 · 《时之笛》更新入口与着色器校验日志
 
 - 本机 Launcher 1.2.1 的游戏卡片统一显示「更新」。需要重新准备着色器时，卡片和进度区会提示更新可能较慢，无需重新导入游戏文件。「完整打包」和「补全着色器」仍有独立入口。

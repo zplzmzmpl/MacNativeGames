@@ -34,14 +34,25 @@ def stage(number, total, words):
 
 def run_logged(cmd, work, name, env=None, cwd=REPO):
     """One step, its output in <work>/logs/<name>.log (MNG Launcher shows the logs a build starts as its steps)."""
-    log = Path(work) / 'logs' / f'{name}.log'
+    run_to_log(cmd, Path(work) / 'logs' / f'{name}.log', name, env=env, cwd=cwd)
+
+
+def run_to_log(cmd, log, name, env=None, cwd=REPO):
+    """Run a named step and include the end of its log in any failure."""
+    log = Path(log).resolve()
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open('w') as out:
-        result = subprocess.run([str(c) for c in cmd], cwd=cwd, stdout=out, stderr=subprocess.STDOUT,
-                                env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', **(env or {})})
+        try:
+            result = subprocess.run([str(c) for c in cmd], cwd=cwd, stdout=out, stderr=subprocess.STDOUT,
+                                    env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', **(env or {})})
+        except OSError as error:
+            print(error, file=out)
+            raise ValueError(f'{name} failed (full output: {log})\n{error}') from error
     if result.returncode:
-        tail = log.read_text(errors='replace').strip().splitlines()[-12:]
-        raise ValueError(f'{name} failed (full output: {log})\n' + '\n'.join(tail))
+        with log.open('rb') as out:
+            out.seek(max(0, log.stat().st_size - 16384))
+            tail = out.read().decode(errors='replace').strip().splitlines()[-12:]
+        raise ValueError(f'{name} failed (exit {result.returncode}; full output: {log})\n' + '\n'.join(tail))
 
 
 def stamp(path):

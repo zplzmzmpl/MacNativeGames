@@ -190,6 +190,25 @@ class Run(unittest.TestCase):
         self.assertTrue(done['step_log'].endswith('prepare-shader-seed.log'))
         self.assertTrue(Path(done['log']).is_file())
 
+    def test_metal_failure_names_its_log_in_a_work_folder_with_spaces(self):
+        self.request['work_root'] = str(self.dir / 'work folder.log' / 'OoT')
+        self.script.write_text(textwrap.dedent('''
+            from pathlib import Path
+            import sys
+            log = Path(sys.argv[sys.argv.index('--work') + 1]) / 'logs/compute-pipelines.log'
+            log.parent.mkdir(parents=True)
+            log.write_text('Metal compiler diagnostic')
+            print(f'ERROR: 2 compute pipelines could not be built. The reason is in {log}. Install the toolchain.')
+            sys.exit(1)
+        '''))
+        code, events = self.events()
+        failure = events[-1]
+        self.assertEqual(code, 1)
+        self.assertIn('2 compute pipelines', failure['message'])
+        self.assertEqual(Path(failure['step_log']).read_text(), 'Metal compiler diagnostic')
+        see = 'shader list resolve wrote no output; see ~/work folder/logs/resolve.log'
+        self.assertEqual(build_job._FAILURE_LOG.search(see)[1], '~/work folder/logs/resolve.log')
+
     def test_a_cancel_stops_the_build_group(self):
         (self.dir / 'work/oot').mkdir(parents=True)
         (self.dir / 'work/oot/mode').write_text('slow')

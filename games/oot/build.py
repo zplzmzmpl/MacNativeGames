@@ -18,6 +18,7 @@ from typing import NamedTuple
 GAME=Path(__file__).resolve().parent
 if str(GAME.parents[1]) not in sys.path:sys.path.append(str(GAME.parents[1]))   # the repository root, after this folder
 from tools.port_app.make_path import make_path  # noqa: E402  every port's make WORK= (issue #2284)   # first here (#2045)
+from tools.port_app import adapter  # noqa: E402
 VERSION='oot'
 TITLE='0400486024DEC000'
 # Languages with message archives in the v131072 RomFS, declared for macOS per-app language settings.
@@ -85,6 +86,12 @@ def prebuilt_runtime(work):
     import tools.prebuilt as prebuilt
     return all(prebuilt.keep_placed(GAME.parents[1],name,work/'build'/made) for name,made in prebuilt.OOT_PROGRAMS.items())
 
+def step_runner(work,env,tree):
+    def run(cmd,name,cwd=tree):
+        print(name,flush=True)
+        adapter.run_logged(cmd,work,name,env=env,cwd=cwd)
+    return run
+
 def build_runtime(work,log,jobs,env):
     """make the runtime into work/build; with -B when the sources' content is not the last build's (above). The
     release's prebuilt programs when the source has them: nothing is compiled."""
@@ -100,7 +107,7 @@ def build_runtime(work,log,jobs,env):
     if old!=digest:
         cmd.append('-B')
         print('runtime: built anew, '+('its sources differ from the last build' if old else 'no record of the sources it was built from'),flush=True)
-    with Path(log).open('w') as f:subprocess.run(cmd,cwd=work,stdout=f,stderr=subprocess.STDOUT,check=True,env=env)
+    adapter.run_to_log(cmd,log,Path(log).stem,env=env,cwd=work)
     stamp.parent.mkdir(parents=True,exist_ok=True);stamp.write_text(digest+'\n')
 
 def binary_chain(program):
@@ -226,9 +233,9 @@ def resolve_lists(tree, folder, logs, shared=None, mode='full'):
     folder=Path(folder);folder.mkdir(parents=True,exist_ok=True)
     title,manifest=folder/'pso_title.tsv',folder/'pso_manifest.tsv'
     for path in (title,manifest):path.unlink(missing_ok=True)   # never an older package's file
-    log=Path(logs)/'shader-list-resolve.log';log.parent.mkdir(parents=True,exist_ok=True)
-    with log.open('w') as f:
-        subprocess.run([sys.executable,'-I','-B',GAME/'scripts/shader_list.py','resolve',seed,shared,manifest,title],cwd=GAME,stdout=f,stderr=subprocess.STDOUT,check=True)
+    log=Path(logs)/'shader-list-resolve.log'
+    adapter.run_to_log([sys.executable,'-I','-B',GAME/'scripts/shader_list.py','resolve',seed,shared,manifest,title],
+                       log,log.stem,cwd=GAME)
     for path in (title,manifest):
         if not path.is_file():raise ValueError(f'the shader list resolve wrote no {path}; see {log}')
     print(log.read_text().strip(),flush=True)
@@ -356,7 +363,7 @@ def pool_list(work,tree,mode='full'):
                 print('   pool sources: seed and proof unchanged, kept',flush=True);return out
     tool=work/'build/pool-sources-list'
     if not tool.is_file():raise ValueError(f'{tool} is missing: the runtime build makes it (make -C games/oot)')
-    subprocess.run([str(tool),str(seed),str(out),seed_sha,scan_sha,'--verify'],check=True)
+    adapter.run_logged([tool,seed,out,seed_sha,scan_sha,'--verify'],work,'pool-sources-list')
     return out
 
 # The bundle's shaders as image parts (shader-seed.img.NNN, shader-libs.img.NNN beside the two folders, at most
@@ -515,8 +522,8 @@ def shader_bundle(tree,record,mode='full'):
             CFBundleIdentifier='org.macnativegames.oot.shaders.oot', CFBundleName='Startup shaders',
             CFBundlePackageType='BNDL', CFBundleShortVersionString='131072', CFBundleVersion='1')))
         start = time.monotonic()
-        subprocess.run(['codesign', '--force', '--sign', '-', temporary], check=True)  # nested: not the app
-        subprocess.run(['codesign', '--verify', '--strict', temporary], check=True)
+        adapter.run_logged(['codesign', '--force', '--sign', '-', temporary], tree.parent, f'sign-shaders-oot{suffix}')  # nested: not the app
+        adapter.run_logged(['codesign', '--verify', '--strict', '-v', temporary], tree.parent, f'verify-shaders-oot{suffix}')
         print(f'   shader data signed and strictly verified ({time.monotonic() - start:.1f} s)', flush=True)
         files = shared.bundle_file_identities(temporary)
         if not files or not all(files.get(name) for name in shared.HELPER_SIGNATURE):
@@ -619,7 +626,7 @@ def compute_pipeline_archive(work, tree, lists, mode='full', *, warm=None, input
     check_archive_libraries(report,libraries)
     # A listed render row that cannot be built only misses the warm-up (it is built at its draw); every compute pipeline must be there (the index check below).
     if report['write_failed'] or report['compute']+report['kept']<len(rows) or (report['failed'] and not lists):
-        raise ValueError('incomplete pipeline archive: '+str(report))
+        raise ValueError(f'incomplete pipeline archive; see {log}\n{report}')
     if report['failed']:print(f"[RED] {report['failed']} listed pipelines were not built; see {log}",flush=True)
     target=tree/f'build/pipelines{suffix}'
 
@@ -844,8 +851,8 @@ def _package_app(work,tree,out,game_data_mode,game_data_folder,shared,mode,runti
     prepared=shader_bundle(tree,shader_record,mode) if shader_record else None
     took('shader data and pipeline bundles')
     opening_overlay=tree/'extracted/oot/opening-patches'
-    subprocess.run([sys.executable,GAME/'scripts/make_opening_overlay.py','--romfs',tree/'extracted/oot/romfs',
-                    '--output',opening_overlay],check=True)
+    adapter.run_logged([sys.executable,GAME/'scripts/make_opening_overlay.py','--romfs',tree/'extracted/oot/romfs',
+                        '--output',opening_overlay],work,'opening-overlay')
     took('opening overlay')
     temporary=out.with_name('.'+out.name+'.ready')
     if temporary.exists():raise ValueError('unfinished App staging directory exists; left untouched: '+str(temporary))
@@ -1084,9 +1091,7 @@ def update_runtime(app,work=None,remake=False,shared=None):
     print('building the runtime',flush=True)
     env=dict(os.environ,DM_RULESET='native',DM_PRIVATE_GATES='0')
     build_runtime(work,logs/'native-runtime.log',os.cpu_count() or 4,env)
-    def run(cmd,name,cwd=tree):
-        print(name,flush=True)
-        with (logs/(name+'.log')).open('w') as f:subprocess.run([str(x)for x in cmd],cwd=cwd,env=env,stdout=f,stderr=subprocess.STDOUT,check=True)
+    run=step_runner(work,env,tree)
     install_translator(tree)   # the seed below is this repository's translator's; so must the App's in-game one be
     # The new runtime asks for every translation again: the ones whose request is the same are kept, the others made again
     # (prepare_ns2_seed.py, totk_shader_rt.m seed_verified), and only the libraries whose source changed are compiled.
@@ -1119,9 +1124,7 @@ def update_shaders(app,listfile,work=None):
         time.sleep(5)
     start=time.monotonic();logs=work/'logs';logs.mkdir(exist_ok=True)
     env=dict(os.environ,DM_RULESET='native',DM_PRIVATE_GATES='0')
-    def run(cmd,name,cwd=tree):
-        print(name,flush=True)
-        with (logs/(name+'.log')).open('w') as f:subprocess.run([str(x)for x in cmd],cwd=cwd,env=env,stdout=f,stderr=subprocess.STDOUT,check=True)
+    run=step_runner(work,env,tree)
     install_translator(tree)   # the App's in-game translator is the one the seed is checked against above
     shader_steps(work,tree,logs,run,shared=listfile)   # every shader: a quick App becomes a full one (补全着色器)
     info=plistlib.loads((app/'Contents/Info.plist').read_bytes())
@@ -1207,7 +1210,7 @@ def prepare_app_icon(py, tree, run):
         return
     try:
         run([py, GAME/'scripts/extract_app_icon.py', '--original', icon_spec, '--output', 'build/AppIcon.icns'], 'app-icon')
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, ValueError):
         # A reused work directory may still have the old store image or an incomplete conversion.
         (tree / 'build/AppIcon.icns').unlink(missing_ok=True)
         print('   no app icon, the app gets the default one (logs/app-icon.log says why)', flush=True)
@@ -1321,9 +1324,7 @@ def build(args, source):
     work.mkdir(parents=True,exist_ok=True);tree=work/'oot';logs=work/'logs';logs.mkdir(exist_ok=True)
     sync_tree(GAME,tree)
     env=dict(os.environ,DM_RULESET='native',DM_PRIVATE_GATES='0')
-    def run(cmd,name,cwd=tree):
-        print(name,flush=True)
-        with (logs/(name+'.log')).open('w') as f:subprocess.run([str(x)for x in cmd],cwd=cwd,env=env,stdout=f,stderr=subprocess.STDOUT,check=True)
+    run=step_runner(work,env,tree)
     py=work/'venv/bin/python'
     if not py.exists():run([sys.executable,'-m','venv',work/'venv'],'python-environment',work)
     dependencies=subprocess.run([py,'-c','import lz4.block,capstone,zbic'],capture_output=True)
@@ -1339,7 +1340,7 @@ def build(args, source):
                 run([py,'scripts/import_dump.py',source,'--output',extracted,'--update','131072','--adopted-image',library],'import-original-dump')
                 romfs_pin.check(extracted/'romfs')
                 print(f'RomFS: taken from the game library ({library}), an earlier pack of this dump: not packed again',flush=True)
-            except (subprocess.CalledProcessError,ValueError) as e:
+            except ValueError as e:
                 print(f'RomFS: the game library image {library} is not this dump\'s ({e}): packing the folder',flush=True)
                 shutil.rmtree(extracted,ignore_errors=True);library=None
         if not library:run([py,'scripts/import_dump.py',source,'--output',extracted,'--update','131072'],'import-original-dump')

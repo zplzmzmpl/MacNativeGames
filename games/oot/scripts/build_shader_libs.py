@@ -6,7 +6,7 @@ shader's MSL when a draw first needs it (nvn_mtl.m shader_lib_prebuilt; build_ap
 the startup shaders it packs into the app, with the same compiler flags). After `seed-shaders` (scripts/ns2_shader_corpus.py)
 has translated every shader a Switch 2 game ships, this compiles those variants. Additional binding states and patched
 pipeline variants may still need compilation during play.
-Each library is named by its source, so a run reuses every one already built; a different compiler starts over.
+Each library is named by its source. A run reuses verified libraries built with the same options across compiler upgrades.
 
   build_shader_libs.py --cache <translation cache (TOTK_SHADER_CACHE)> --out <folder of the game binary>/shader-libs
 """
@@ -22,7 +22,7 @@ import sys
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
-from build_app import (METAL_FLAGS as BASE_METAL_FLAGS, file_identity, metal_compiler,
+from build_app import (METAL_FLAGS as BASE_METAL_FLAGS, file_identity, metal_compiler, read_json_dict,
                        verification_records, write_json_atomic)   # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'dev'))
 from game_slot import GameSlot
@@ -98,13 +98,23 @@ def main():
         sys.exit(f'[RED] {a.cache}: no translated shaders (*_b.metal)')
     identity = ' '.join([compiler, *METAL_FLAGS])
     stamp = a.out/'compiler.txt'
-    if stamp.is_file() and stamp.read_text() != identity:
-        a.out.rename(a.out.with_name(a.out.name + '.previous-' + str(os.getpid())))
+    manifest = a.out/'libraries-manifest.json'
+    prior = read_json_dict(manifest)
+    last_compiler = stamp.read_text().strip() if stamp.is_file() else ''
+    # Keep the manifest's original compiler identity for this set of options. The current compiler
+    # belongs in compiler.txt, while the manifest's file hashes drive ShaderData and pipeline reuse.
+    cache_identity = prior.get('compiler') or last_compiler
+    if cache_identity:
+        options = [word for word in cache_identity.split() if word.startswith('-')]
+        if options != METAL_FLAGS:
+            print(f'compiling every shader again: Metal options changed ({options} -> {METAL_FLAGS})', flush=True)
+            a.out.rename(a.out.with_name(f'{a.out.name}.previous-{os.getpid()}'))
+            cache_identity, prior = '', {}
+        elif last_compiler and last_compiler != identity:
+            print(f'Metal compiler changed to {compiler}; checking existing libraries for reuse', flush=True)
     a.out.mkdir(parents=True, exist_ok=True)
     stamp.write_text(identity)
-    manifest = a.out/'libraries-manifest.json'
-    prior = json.loads(manifest.read_text()) if manifest.exists() else {}
-    known = prior.get('files', {}) if prior.get('compiler') == identity else {}
+    known = prior.get('files', {})
     parser_depths = dict(prior.get('parser_depths', {})) if known else {}
     todo, source_hashes = {}, {}
     # A source the seed recorded as checked (prepare_ns2_seed.py record_verified) keeps that digest; the rest, and every
@@ -176,17 +186,22 @@ def main():
         with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
             for source_hash, parser_depth, f in pool.map(compile_one, todo.items()):
                 done += 1
-                if parser_depth:
-                    parser_depths[source_hash + '.metallib'] = parser_depth
                 if f:
                     failed.append(f)
                 else:
                     made.add(source_hash)
+                    name = source_hash + '.metallib'
+                    if parser_depth:
+                        parser_depths[name] = parser_depth
+                    else:
+                        parser_depths.pop(name, None)
                 if done % 250 == 0:
                     print(f'  {done} / {len(todo)}', flush=True)
     log = a.out/'failed.log'
     log.write_text('\n'.join(failed))
-    print(f'{len(todo) - len(failed)} compiled, {len(failed)} failed' + (f' (incomplete; {log})' if failed else ''))
+    print(f'{len(todo) - len(failed)} compiled, {len(failed)} failed')
+    if failed:
+        print(f'Metal compiler diagnostics in {log}\n' + failed[-1][-6000:])
     # Preserve verified successes even when another shader failed; a retry only
     # compiles the missing/changed outputs. Incomplete manifests cannot be packed.
     records = {sha + '.metallib': entry for sha, entry in lib_states.items() if entry}
@@ -205,7 +220,7 @@ def main():
         records.update((name, entry) for (name, _), entry in
                        zip(variants, pool.map(lambda item: check_library(*item), variants)) if entry)
     files = {name: entry[-1] for name, entry in sorted(records.items())}
-    report = dict(schema=1, compiler=identity, complete=not failed, subset=bool(a.only), sources=source_hashes, files=files,
+    report = dict(schema=1, compiler=cache_identity or identity, complete=not failed, subset=bool(a.only), sources=source_hashes, files=files,
                   parser_depths={k: v for k, v in parser_depths.items() if k in files},
                   preparation_sha256=digest(Path(__file__).resolve()))
     partial = manifest.with_suffix('.partial')

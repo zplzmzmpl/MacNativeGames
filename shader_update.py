@@ -256,11 +256,12 @@ def update_ocarina(app, listfile, work):
     game binary and packages the App."""
     import importlib.util
     ba, _ = tools()
-    ba.codec_libraries()   # the prefixes its Makefile reads, as update_runtime.update_ocarina sets them
     spec = importlib.util.spec_from_file_location('oot_build', REPO / 'games/oot/build.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    module.update_shaders(app, listfile, work)
+    with ba.port_errors():
+        ba.codec_libraries()
+        module.update_shaders(app, listfile, work)
     after = check(app, listfile)
     say(f'done: {after["new_shaders"]} shaders and {after["new_pipelines"]} pipelines of the list still missing')
     return {'done': 'shaders and pipelines', 'after': after}
@@ -281,7 +282,7 @@ def main(argv):
             listfile = a.list or newest(game, tmp)[0]
             result = check(app, listfile) if a.check else update(app, listfile, a.work)
     except Exception as e:   # the reason, in words, for the window and the terminal
-        print(json.dumps({'ok': False, 'error': str(e)}) if a.json else f'error: {e}')
+        print(json.dumps({'ok': False, 'error': str(e)}) if a.json else f'ERROR: {e}', flush=True)
         return 1
     if a.json:
         print(json.dumps({'ok': True, **result}))

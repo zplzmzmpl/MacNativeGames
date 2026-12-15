@@ -26,7 +26,7 @@ class AppIcon(unittest.TestCase):
 
     def test_failed_conversion_discards_a_cached_icon(self):
         self.icon.write_bytes(b'previous icon')
-        run = Mock(side_effect=subprocess.CalledProcessError(1, 'extract_app_icon.py'))
+        run = Mock(side_effect=ValueError('app-icon failed'))
         with redirect_stdout(io.StringIO()) as output:
             oot_build.prepare_app_icon(Path('venv/bin/python'), self.tree, run)
         run.assert_called_once_with([Path('venv/bin/python'), GAME/'scripts/extract_app_icon.py', '--original',

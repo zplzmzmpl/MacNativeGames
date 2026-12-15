@@ -8,6 +8,7 @@ pipelines failed. These tests run games/oot/build.py's own functions.
 """
 import importlib.util
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,10 +50,24 @@ class RuntimeRebuild(unittest.TestCase):
     def make(self):
         def run(cmd, **_):
             self.calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0)
         with mock.patch.object(self.build, 'GAME', self.game), mock.patch.object(self.build.subprocess, 'run', run), \
                 mock.patch.object(self.build, 'make_path', lambda work, name: str(work)):
             self.build.build_runtime(self.work, self.work / 'native-runtime.log', 4, {})
         return self.calls[-1]
+
+    def test_failed_make_exposes_the_runtime_step_and_log_tail(self):
+        makefile = self.game / 'Makefile'
+        makefile.write_text('all:\n\t@echo runtime compile diagnostic >&2\n\t@exit 2\n')
+        log = self.work / 'logs/native-runtime.log'
+        helpers = self.build.build_helpers()
+        with mock.patch.object(self.build, 'GAME', self.game), \
+                mock.patch.object(self.build, 'make_path', return_value=str(self.work)):
+            with self.assertRaises(helpers.BuildError) as caught, helpers.port_errors():
+                self.build.build_runtime(self.work, log, 4, {})
+        self.assertIn(f'native-runtime failed (exit 2; full output: {log.resolve()})', str(caught.exception))
+        self.assertIn('runtime compile diagnostic', str(caught.exception))
+        self.assertIn('runtime compile diagnostic', log.read_text())
 
     def test_older_source_of_other_content_rebuilds(self):
         self.assertIn('-B', self.make())            # no record of the last build's sources

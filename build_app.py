@@ -7,7 +7,7 @@ The macOS build needs Xcode with the Metal toolchain.
 See games/oot/docs/install.md for the build and Launcher update instructions.
 """
 
-import argparse, concurrent.futures, ctypes, errno, fcntl, glob, hashlib, itertools, json, os, platform, plistlib, shutil, stat, struct, subprocess, sys, tempfile, threading, time
+import argparse, concurrent.futures, contextlib, ctypes, errno, fcntl, glob, hashlib, itertools, json, os, platform, plistlib, shutil, stat, struct, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent
@@ -124,8 +124,27 @@ def run(cmd, log, cwd=None, env=None, quiet=True):
         done.set()
     if p.returncode:
         tail = log.read_text(errors='replace').splitlines()[-25:]
-        raise BuildError(f'{Path(cmd[1] if Path(cmd[0]).name.startswith("python") else cmd[0]).name} failed (exit {p.returncode}); '
+        raise BuildError(f'{command_name(cmd)} failed (exit {p.returncode}); '
                          f'full output: {log}\n' + '\n'.join(tail))
+
+
+def command_name(cmd):
+    if isinstance(cmd, (list, tuple)):
+        if len(cmd) > 1 and Path(cmd[0]).name.startswith('python'):
+            return Path(cmd[1]).name
+        cmd = cmd[0]
+    return Path(cmd).name
+
+
+@contextlib.contextmanager
+def port_errors():
+    """Convert errors from OoT's build and update steps to the Launcher's ERROR line."""
+    try:
+        yield
+    except (ValueError, OSError) as error:
+        raise BuildError(str(error)) from error
+    except subprocess.CalledProcessError as error:
+        raise BuildError(f'{command_name(error.cmd)} failed (exit {error.returncode}); its output is above') from error
 
 
 def sha256(path):
@@ -1943,9 +1962,19 @@ def place_library_image(tree, game, version, base=None, *, expected_romfs=None):
     return True
 
 
+def seal_problem(app):
+    """Verify the app's own seal and return codesign's diagnostic on failure."""
+    result = subprocess.run(['codesign', '--verify', '--strict', '-v', app], capture_output=True,
+                            text=True, errors='replace')
+    if result.returncode == 0:
+        return None
+    lines = [line.strip() for line in (result.stderr + '\n' + result.stdout).splitlines() if line.strip()]
+    return '; '.join(lines[:6]) or f'codesign exited with status {result.returncode}'
+
+
 def app_seal_valid(app):
-    """The app's own seal, which records each helper bundle's signature (not --deep: that hashes the 16 GB image)."""
-    return subprocess.run(['codesign', '--verify', '--strict', app], capture_output=True).returncode == 0
+    """The app's own seal records each helper bundle's signature."""
+    return seal_problem(app) is None
 
 
 class _AppMoves:
@@ -2030,13 +2059,16 @@ def keep_game_data(new, old, *, verify=app_seal_valid, _moves=None):
             _moves.restore(checkpoint)
             continue
         swapped.append((bundle, fresh))
+    seal_error = None
     if swapped and not verify(new):   # one check of the seal for every bundle moved (16 s each)
+        seal_error = seal_problem(new)
         _moves.restore(start)
         swapped = []
     _moves.discard.extend(fresh for _, fresh in swapped)
     for bundle in [*helpers.glob('ShaderData-*.bundle'), *helpers.glob('Pipelines-*.bundle')]:   # a signature-only bundle must have been replaced
         if not (bundle / 'Contents/Resources').is_dir():
-            raise BuildError(f'{bundle.name}: the installed app\'s {"pipeline archive" if bundle.name.startswith("Pipelines-") else "shader data"} could not be moved into the new app; the installed app is unchanged')
+            detail = f' ({seal_error})' if seal_error else ''
+            raise BuildError(f'{bundle.name}: the installed app\'s {"pipeline archive" if bundle.name.startswith("Pipelines-") else "shader data"} could not be moved into the new app{detail}; the installed app is unchanged')
     return any(bundle.name.startswith('GameData-') for bundle, _ in swapped)
 
 
@@ -2075,7 +2107,9 @@ def install_app(new, out, *, verify=None, remove=None):
     with _AppMoves() as moves:
         kept = out.exists() and keep_game_data(new, out, verify=check, _moves=moves)
         if not verified and not verify(new):
-            raise BuildError(f'{new}: the new app\'s signature does not verify (codesign --verify --strict); the installed app is unchanged')
+            problem = seal_problem(new)
+            detail = f' (codesign --verify --strict: {problem})' if problem else ''
+            raise BuildError(f'{new}: verification of the new app failed{detail}; the installed app is unchanged')
         leftovers = sorted(out.parent.glob(f'{glob.escape(out.name)}.replaced-*'))
         if out.exists():
             # The .app folder itself stays: macOS keeps its first-run check of an app (Gatekeeper / XProtect read the whole
@@ -3577,10 +3611,8 @@ def build_oot(args, source):
     spec = importlib.util.spec_from_file_location('oot_build', REPO / 'games/oot/build.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    try:
+    with port_errors():
         out, tree, expected, shader_chain = module.build(args, source)
-    except ValueError as e:   # the port's checks say what stopped it; the player reads it on the ERROR line (#2070)
-        raise BuildError(str(e)) from e
     record_ns2_device_build(tree, out, dict(version='oot', expected=expected, folder=REPO / 'games/oot',
                            executable='OcarinaOfTime', depth_mode='runtime-device-state',
                            shader_chain=shader_chain), args)

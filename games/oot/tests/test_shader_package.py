@@ -308,11 +308,12 @@ class PackageTests(unittest.TestCase):
             with self.subTest(flag=flag):
                 def fail_selected(command, **kwargs):
                     if command[0]=='codesign' and flag in command:
-                        raise subprocess.CalledProcessError(1,command)
+                        kwargs['stdout'].write('codesign fixture diagnostic\n')
+                        return subprocess.CompletedProcess(command,1)
                     return run(command,**kwargs)
 
                 with mock.patch.object(package.subprocess,'run',side_effect=fail_selected):
-                    with self.assertRaises(subprocess.CalledProcessError):
+                    with self.assertRaisesRegex(ValueError,'(?s)shaders-oot.log.*codesign fixture diagnostic'):
                         package.shader_bundle(self.tree,record)
                 self.assertEqual(stamp.read_bytes(),previous)
                 self.assertEqual(signature.stat().st_ino,identity)

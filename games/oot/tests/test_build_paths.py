@@ -34,7 +34,7 @@ class WorkPathTests(unittest.TestCase):
         with (tempfile.TemporaryDirectory() as tmp,
               mock.patch.object(build, 'prebuilt_runtime', return_value=False),
               mock.patch.object(build, 'runtime_source_digest', return_value='digest'),
-              mock.patch.object(build.subprocess, 'run') as run):
+              mock.patch.object(build.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run):
             work = Path(tmp) / 'work folder'
             work.mkdir()
             build.build_runtime(work, work / 'runtime.log', 2, {})

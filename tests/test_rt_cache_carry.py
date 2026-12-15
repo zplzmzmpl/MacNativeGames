@@ -86,6 +86,25 @@ class CarryOver(unittest.TestCase):
         self.assertEqual([Path(m).name for m in moved], ['pso_collected.tsv'])
         self.assertEqual([p.name for p in (new / 'pipelines').iterdir()], ['own.metalarchive'])
 
+    def test_metal4_moves_the_newest_archive_and_index_by_rename(self):
+        for name, age in [('rt-old', 3000), ('rt-recent', 100)]:
+            archive = self.folder(name) / 'pipelines-mtl4'
+            archive.mkdir()
+            (archive / 'render.mtl4a').write_text(name)
+            (archive / 'render.keys').write_text('pipeline-key')
+            os.utime(archive, (time.time() - age, time.time() - age))
+        recent = self.cache / 'rt-recent/pipelines-mtl4'
+        identity = recent.stat().st_ino
+        own = self.folder('rt-new')
+        target = own / 'pipelines-mtl4'
+        self.assertEqual(self.run_carry(own), [f'moved {recent}'])
+        self.assertEqual(target.stat().st_ino, identity)
+        self.assertEqual((target / 'render.mtl4a').read_text(), 'rt-recent')
+        self.assertEqual((target / 'render.keys').read_text(), 'pipeline-key')
+        self.assertFalse(recent.exists())
+        self.assertEqual(self.run_carry(own), [])
+        self.assertTrue((self.cache / 'rt-old/pipelines-mtl4/render.mtl4a').exists())
+
     def test_a_packaging_cache_takes_nothing(self):
         self.folder('rt-v28-bbb', ['b.metalarchive'], 'R\tx\n')
         other = self.cache / 'archive'; other.mkdir()

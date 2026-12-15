@@ -36,14 +36,14 @@ __attribute__((unused)) static NSArray<NSString *> *totk_rt_siblings(NSString *d
     return out;
 }
 
-/* For `dir` (a folder named rt-...): each of pipelines/ and pso_collected.tsv it lacks is moved (renamed, the same volume)
-   from the sibling rt-* folder whose copy changed last. Returns the paths moved from; nothing for another folder name. */
+/* A device cache takes each missing archive and collected list from the newest sibling copy.
+   A same-volume rename keeps the archive files and their indexes together. */
 static NSArray<NSString *> *totk_rt_carry_over(NSString *dir) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSMutableArray<NSString *> *moved = [NSMutableArray array];
     NSString *own = dir.lastPathComponent, *parent = dir.stringByDeletingLastPathComponent;
     if (![own hasPrefix:@"rt-"]) return moved;
-    for (NSString *item in @[@"pipelines", @"pso_collected.tsv"]) {
+    for (NSString *item in @[@"pipelines", @"pipelines-mtl4", @"pso_collected.tsv"]) {
         NSString *target = [dir stringByAppendingPathComponent:item];
         if ([fm fileExistsAtPath:target]) continue;
         NSString *best = nil; NSDate *latest = nil;
@@ -53,7 +53,8 @@ static NSArray<NSString *> *totk_rt_carry_over(NSString *dir) {
             NSDate *when = [fm attributesOfItemAtPath:from error:nil].fileModificationDate;
             if (when && (!latest || [when compare:latest] == NSOrderedDescending)) { best = from; latest = when; }
         }
-        if (best && rename(best.fileSystemRepresentation, target.fileSystemRepresentation) == 0) [moved addObject:best];
+        if (best && renamex_np(best.fileSystemRepresentation, target.fileSystemRepresentation, RENAME_EXCL) == 0)
+            [moved addObject:best];
     }
     return moved;
 }

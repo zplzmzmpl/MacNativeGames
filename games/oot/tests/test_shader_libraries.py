@@ -3,6 +3,7 @@ import contextlib
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,6 +15,59 @@ libraries=importlib.util.module_from_spec(spec);spec.loader.exec_module(librarie
 
 
 class LibraryTests(unittest.TestCase):
+    def test_compiler_upgrade_keeps_verified_bytes_and_an_option_change_rebuilds(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cache = root / 'cache'
+        cache.mkdir()
+        sources = [cache / f'{name}_b.metal' for name in ('a', 'b', 'c')]
+        for src in sources:
+            src.write_text(f'kernel void {src.stem}() {{}}')
+        out = root / 'shader-libs'
+        outputs = [out / (libraries.digest(src) + '.metallib') for src in sources]
+        manifest = out / 'libraries-manifest.json'
+        compiled = []
+
+        def run(compiler, options=libraries.METAL_FLAGS):
+            def compile_shader(cmd, **_):
+                compiled.append(cmd[-1])
+                cmd[-2].write_bytes(f'{compiler} made {cmd[-1].stem}'.encode())
+                return subprocess.CompletedProcess(cmd, 0)
+
+            compiled.clear()
+            argv = ['build_shader_libs.py', '--cache', str(cache), '--out', str(out), '--jobs', '1']
+            with (mock.patch.object(sys, 'argv', argv),
+                  mock.patch.object(libraries, 'metal_compiler', return_value=('metal', compiler, {})),
+                  mock.patch.object(libraries, 'METAL_FLAGS', options),
+                  mock.patch.object(libraries, 'GameSlot', return_value=contextlib.nullcontext()),
+                  mock.patch.object(libraries.subprocess, 'run', side_effect=compile_shader),
+                  self.assertRaises(SystemExit) as result):
+                libraries.main()
+            self.assertEqual(result.exception.code, 0)
+
+        run('first compiler')
+        self.assertCountEqual(compiled, sources)
+        original = manifest.read_bytes()
+        unchanged = outputs[0].stat()
+        run('new compiler')
+        self.assertEqual(compiled, [])
+        self.assertEqual(manifest.read_bytes(), original)
+        self.assertTrue((out / 'compiler.txt').read_text().startswith('new compiler '))
+        self.assertEqual(list(root.glob('shader-libs.previous-*')), [])
+
+        outputs[1].unlink()
+        outputs[2].write_bytes(b'corrupt output')
+        run('new compiler')
+        self.assertCountEqual(compiled, sources[1:])
+        files = json.loads(manifest.read_text())['files']
+        self.assertEqual(files, {path.name: libraries.digest(path) for path in outputs})
+        self.assertEqual(libraries.file_identity(outputs[0].stat()), libraries.file_identity(unchanged))
+
+        run('new compiler', [*libraries.METAL_FLAGS, '-g'])
+        self.assertCountEqual(compiled, sources)
+        (previous,) = root.glob('shader-libs.previous-*')
+        self.assertEqual((previous / outputs[0].name).stat().st_ino, unchanged.st_ino)
+        self.assertNotEqual(outputs[0].stat().st_ino, unchanged.st_ino)
+
     def test_default_only_rebuild_keeps_verified_recorded_library(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);cache=root/'cache';cache.mkdir();out=root/'libs';out.mkdir()

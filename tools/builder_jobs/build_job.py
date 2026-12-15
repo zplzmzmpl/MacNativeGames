@@ -16,7 +16,11 @@ from tools.builder_jobs.events import Emitter
 from tools.builder_jobs.text import t
 
 LOGS = Path.home() / 'Library/Logs/MacNativeGames'   # tests replace it with a temporary folder
-_FULL_OUTPUT = re.compile(r'full output: (\S.*\.log)')
+_FAILURE_LOG = re.compile(
+    r'(?:full output: |(?:the reason is in |see )(?=/|~/))'
+    r'(\S[^\n]*?\.log)(?=$|[\s);,]|\.(?=\s|$))',
+    re.IGNORECASE,
+)
 _COUNT = re.compile(r'(?<![\d/.])(\d{1,9}) ?/ ?(\d{1,9})(?![\d/.])')   # 'prepared 16590/25787' in a step's log
 
 
@@ -263,8 +267,9 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
                     emit('stage', index=event.index, total=event.total, name=event.name, text=event.text)
                 elif isinstance(event, parse.Failure) or error:
                     error.append(event.text if isinstance(event, parse.Failure) else line.rstrip('\n'))
-                    found = _FULL_OUTPUT.search(line)
-                    failed_log = failed_log or (found and found.group(1))
+                    if not failed_log and (found := _FAILURE_LOG.search(line)):
+                        path = Path(found[1]).expanduser()
+                        failed_log = str(repo.REPO / path)
                 else:
                     emit('log', text=getattr(event, 'text', line.rstrip('\n')))
         code = proc.wait()

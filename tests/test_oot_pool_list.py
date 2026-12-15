@@ -43,7 +43,7 @@ class PoolList(unittest.TestCase):
 
     def made(self):
         calls = []
-        def run(cmd, check):
+        def run(cmd, **_):
             calls.append(cmd)
             Path(cmd[2]).write_text(f'# nvn pool sources v1 seed={cmd[3]} scan={cmd[4]}\n')
             return subprocess.CompletedProcess(cmd, 0)

@@ -63,11 +63,12 @@ def update_ocarina(app, work, remake=False, shared=None):
     opus, libvpx and dav1d come from build_app.codec_libraries, which sets the prefixes its Makefile links them from."""
     import importlib.util
     os.environ['PATH'] = os.pathsep.join(build_app.TOOL_PATHS + [os.environ.get('PATH', '/usr/bin:/bin:/usr/sbin:/sbin')])
-    build_app.codec_libraries()   # without it the make took Homebrew's opus and libvpx, and found no static dav1d
     spec = importlib.util.spec_from_file_location('oot_build', build_app.REPO / 'games/oot/build.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    module.update_runtime(app, work, remake=remake, shared=shared)   # shared: newest_shader_list
+    with build_app.port_errors():
+        build_app.codec_libraries()
+        module.update_runtime(app, work, remake=remake, shared=shared)
 
 
 def app_identity(app):
