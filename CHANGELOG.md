@@ -1,5 +1,12 @@
 # 更新记录
 
+## 2026-12-16 · macOS 更新后的管线归档复用
+
+- macOS 版本或构建号变化时，《时之笛》保留 GPU 和归档格式匹配的普通与 Metal 4 管线归档，由 Metal 逐条验证。更新仍会按当前系统环境校验整包。Metal 4 文件损坏时，跳过该文件并重编所需管线。
+- OCR 审查后保留尚未全部验证的旧归档标记。游戏读取旧归档未命中时，先查找 App 随附、为当前系统验证过的归档。打包日志分别统计 Metal 实际校验的旧条目、命中条目和未校验条目。同时修正了缓存迁移来源选择、旧着色器库清单的校验、Launcher 日志路径识别和签名错误传递。
+- 在 Apple M5 的 macOS 27.3（26C62）上，用现有 ShaderData 核对 macOS 27.2.1（26B131）游玩缓存中 123 条与当前清单匹配的网格管线。5 条直接命中，118 条成功补编。Metal 4 对照测试模拟旧系统标记，两条管线复用，一条损坏归档对应的管线成功补编。29 项管线相关测试通过。原打包工作卷未挂载，整套归档的命中率和更新时间待验证。
+- 审查修复后，70 项专项测试通过，OoT 原生运行时编译成功。Apple M5 实机成功打开已安装的 Metal 4 归档，并拒绝了截断副本。
+
 ## 2026-12-15 · 《时之笛》构建诊断、管线缓存与本机版 Launcher 1.2.2
 
 - 打包、更新和补全着色器失败时会显示出错步骤、日志路径和可用的日志尾部。Launcher 能打开 Metal 编译失败指向的日志，App 和 ShaderData 的签名校验失败会显示 codesign 的诊断。 [步骤日志](https://github.com/ly05010419/MacNativeGames/commit/b3dc488c902470bfc41cf96a5ff91187aae35c42) · [日志路径识别](https://github.com/ly05010419/MacNativeGames/commit/e47a9f36101ff3f9bedd3baeeb54d9debc1edccc) · [签名诊断](https://github.com/ly05010419/MacNativeGames/commit/781a5567d301e146b689615567a44e2eb7dc2392)

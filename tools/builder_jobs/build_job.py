@@ -16,12 +16,22 @@ from tools.builder_jobs.events import Emitter
 from tools.builder_jobs.text import t
 
 LOGS = Path.home() / 'Library/Logs/MacNativeGames'   # tests replace it with a temporary folder
-_FAILURE_LOG = re.compile(
-    r'(?:full output: |(?:the reason is in |see )(?=/|~/))'
-    r'(\S[^\n]*?\.log)(?=$|[\s);,]|\.(?=\s|$))',
-    re.IGNORECASE,
-)
+_FAILURE_LOG = re.compile(r'(?:full output: |(?:the reason is in |see )(?=/|~/))', re.IGNORECASE)
+_LOG_END = re.compile(r'\.log(?=$|[\s);,]|\.(?=\s|$))', re.IGNORECASE)
 _COUNT = re.compile(r'(?<![\d/.])(\d{1,9}) ?/ ?(\d{1,9})(?![\d/.])')   # 'prepared 16590/25787' in a step's log
+
+
+def failure_log(line):
+    """Find the log named in an error, including paths with spaces or '.log' in a folder name."""
+    for marker in _FAILURE_LOG.finditer(line):
+        for ending in reversed(list(_LOG_END.finditer(line, marker.end()))):
+            try:
+                path = repo.REPO / Path(line[marker.end():ending.end()]).expanduser()
+                if path.is_file():
+                    return str(path)
+            except (OSError, RuntimeError, ValueError):
+                continue
+    return None
 
 
 class Refused(Exception):
@@ -267,9 +277,8 @@ def run(request, emit, history_dir, python=sys.executable, script=None, record=N
                     emit('stage', index=event.index, total=event.total, name=event.name, text=event.text)
                 elif isinstance(event, parse.Failure) or error:
                     error.append(event.text if isinstance(event, parse.Failure) else line.rstrip('\n'))
-                    if not failed_log and (found := _FAILURE_LOG.search(line)):
-                        path = Path(found[1]).expanduser()
-                        failed_log = str(repo.REPO / path)
+                    if not failed_log:
+                        failed_log = failure_log(line)
                 else:
                     emit('log', text=getattr(event, 'text', line.rstrip('\n')))
         code = proc.wait()

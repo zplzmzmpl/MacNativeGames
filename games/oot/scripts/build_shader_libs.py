@@ -100,22 +100,28 @@ def main():
     stamp = a.out/'compiler.txt'
     manifest = a.out/'libraries-manifest.json'
     prior = read_json_dict(manifest)
+    manifest_identity = prior.get('compiler')
+    if not isinstance(manifest_identity, str):
+        manifest_identity = ''
     last_compiler = stamp.read_text().strip() if stamp.is_file() else ''
     # Keep the manifest's original compiler identity for this set of options. The current compiler
     # belongs in compiler.txt, while the manifest's file hashes drive ShaderData and pipeline reuse.
-    cache_identity = prior.get('compiler') or last_compiler
+    cache_identity = manifest_identity or last_compiler
     if cache_identity:
         options = [word for word in cache_identity.split() if word.startswith('-')]
         if options != METAL_FLAGS:
             print(f'compiling every shader again: Metal options changed ({options} -> {METAL_FLAGS})', flush=True)
             a.out.rename(a.out.with_name(f'{a.out.name}.previous-{os.getpid()}'))
-            cache_identity, prior = '', {}
+            manifest_identity, prior = '', {}
         elif last_compiler and last_compiler != identity:
             print(f'Metal compiler changed to {compiler}; checking existing libraries for reuse', flush=True)
     a.out.mkdir(parents=True, exist_ok=True)
     stamp.write_text(identity)
-    known = prior.get('files', {})
-    parser_depths = dict(prior.get('parser_depths', {})) if known else {}
+    known = prior.get('files') if manifest_identity else {}
+    if not isinstance(known, dict):
+        known = {}
+    depths = prior.get('parser_depths')
+    parser_depths = depths.copy() if known and isinstance(depths, dict) else {}
     todo, source_hashes = {}, {}
     # A source the seed recorded as checked (prepare_ns2_seed.py record_verified) keeps that digest; the rest, and every
     # library not recorded as unchanged, are hashed on all cores (one thread took minutes per build).
@@ -220,7 +226,7 @@ def main():
         records.update((name, entry) for (name, _), entry in
                        zip(variants, pool.map(lambda item: check_library(*item), variants)) if entry)
     files = {name: entry[-1] for name, entry in sorted(records.items())}
-    report = dict(schema=1, compiler=cache_identity or identity, complete=not failed, subset=bool(a.only), sources=source_hashes, files=files,
+    report = dict(schema=1, compiler=manifest_identity or identity, complete=not failed, subset=bool(a.only), sources=source_hashes, files=files,
                   parser_depths={k: v for k, v in parser_depths.items() if k in files},
                   preparation_sha256=digest(Path(__file__).resolve()))
     partial = manifest.with_suffix('.partial')

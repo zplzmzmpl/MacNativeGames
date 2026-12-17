@@ -68,6 +68,20 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual((previous / outputs[0].name).stat().st_ino, unchanged.st_ino)
         self.assertNotEqual(outputs[0].stat().st_ino, unchanged.st_ino)
 
+        options = [*libraries.METAL_FLAGS, '-g']
+        for compiler_field in (42, None):
+            with self.subTest(compiler_field=compiler_field):
+                data = json.loads(manifest.read_text())
+                if compiler_field is None:
+                    del data['compiler']
+                    (out / 'compiler.txt').unlink()
+                else:
+                    data['compiler'] = compiler_field
+                manifest.write_text(json.dumps(data))
+                run('current compiler', options)
+                self.assertCountEqual(compiled, sources)
+                self.assertEqual(json.loads(manifest.read_text())['compiler'], ' '.join(['current compiler', *options]))
+
     def test_default_only_rebuild_keeps_verified_recorded_library(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);cache=root/'cache';cache.mkdir();out=root/'libs';out.mkdir()

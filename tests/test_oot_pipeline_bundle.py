@@ -150,8 +150,8 @@ class ArchivePublication(unittest.TestCase):
             keyfile.write_text(keys)
             os.utime(keyfile, ns=(i * 10**9, i * 10**9))
 
-    def publish(self, validate=None):
-        return build_app.mac_pipeline_files(self.made, self.target, 'arch', 'chain', validate=validate)
+    def publish(self, validate=None, *, host_os=None):
+        return build_app.mac_pipeline_files(self.made, self.target, 'arch', 'chain', validate=validate, host_os=host_os)
 
     def snapshot(self):
         return {path.name: (path.stat().st_ino, path.stat().st_mtime_ns, path.read_bytes())
@@ -186,6 +186,16 @@ class ArchivePublication(unittest.TestCase):
         after = self.snapshot()
         self.assertEqual(after.pop('pipelines-arch-m4-b.mtl4a')[2], b'archive-X')
         before.pop('pipelines-arch-m4-b.mtl4a')
+        self.assertEqual(after, before)
+
+    def test_host_os_is_published_without_replacing_the_archives(self):
+        self.publish()
+        before = self.snapshot()
+        build = 'Version 27.3 (Build 26C62)'
+        self.publish(host_os=build)
+        after = self.snapshot()
+        self.assertEqual(json.loads(after.pop('pipelines-arch.json')[2])['os'], build)
+        before.pop('pipelines-arch.json')
         self.assertEqual(after, before)
 
     def test_rejected_and_interrupted_publications_leave_the_old_package_intact(self):

@@ -2061,7 +2061,11 @@ def keep_game_data(new, old, *, verify=app_seal_valid, _moves=None):
         swapped.append((bundle, fresh))
     seal_error = None
     if swapped and not verify(new):   # one check of the seal for every bundle moved (16 s each)
-        seal_error = seal_problem(new)
+        if any(not (fresh / 'Contents/Resources').is_dir() for _, fresh in swapped):
+            try:
+                seal_error = seal_problem(new)
+            except OSError as error:
+                seal_error = str(error)
         _moves.restore(start)
         swapped = []
     _moves.discard.extend(fresh for _, fresh in swapped)
@@ -2710,7 +2714,7 @@ def step_app(tree, out, logs, *, version="v0", game='totk', game_data='app', gam
 PAR_SCHEMA = 6   # games/totk/third_party/d2r_gfx/gfx/nvn/totk_pipeline_archive.h PAR_SCHEMA
 
 
-def mac_pipeline_files(made, seed, arch, chain, *, validate=None):
+def mac_pipeline_files(made, seed, arch, chain, *, validate=None, host_os=None):
     """Publish the selected archive files and index after validating the proposed result."""
     batches = []
     for folder, ext, prefix in ((made, 'metalarchive', ''), (made.parent / 'pipelines-mtl4', 'mtl4a', 'm4-')):
@@ -2742,9 +2746,12 @@ def mac_pipeline_files(made, seed, arch, chain, *, validate=None):
                   ) if lowered.is_file() else []
     if index:
         generated[f'pipelines-{arch}.tsv'] = ('\n'.join(index) + '\n').encode()
-        generated[f'pipelines-{arch}.json'] = (json.dumps({
+        identity = {
             'schema': PAR_SCHEMA, 'chain': chain, 'arch': arch, 'pipelines': len(index),
-        }, indent=1) + '\n').encode()
+        }
+        if host_os:
+            identity['os'] = host_os
+        generated[f'pipelines-{arch}.json'] = (json.dumps(identity, indent=1) + '\n').encode()
         if keys:
             generated[f'pipelines-{arch}-lowered.txt'] = ('\n'.join(keys) + '\n').encode()
     seed.mkdir(parents=True, exist_ok=True)
@@ -3644,6 +3651,7 @@ def main(argv):
 
 
 if __name__ == '__main__':
+    sys.modules.setdefault('build_app', sys.modules[__name__])
     try:
         main(sys.argv[1:])
     except BuildError as e:

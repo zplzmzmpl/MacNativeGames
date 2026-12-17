@@ -10871,6 +10871,18 @@ static const char *const PAR_AT_NAME[PAR_AT_N] = {"绘制时", "预热 App 自�
 static const char *const PAR_KIND_NAME[PAR_KINDS] = {"渲染", "计算", "网格"};
 static void par_lookup_note(int kind, NSString *key, int had_file, int hit, NSError *why) {
     if (!key || !g_par_on || (atomic_load(&par_filling) && !g_compute_archive_tool)) return;   // a first start's background fill: no
+    // A later pass may hit a pipeline rebuilt earlier in this run. Count each starting key only on its first lookup.
+    if (g_par_unchecked) {
+        pthread_mutex_lock(&g_par_mu);
+        if ([g_par_unchecked containsObject:key]) {
+            [g_par_unchecked removeObject:key];
+            if (had_file) {
+                g_par_archive_checked++;
+                g_par_archive_hits += hit != 0;
+            } else g_par_archive_unavailable++;
+        }
+        pthread_mutex_unlock(&g_par_mu);
+    }
     int at = par_at, what = hit ? 0 : had_file ? 2 : 1;
     uint64_t n = atomic_fetch_add(&g_par_look[at][kind][what], 1);
     if (hit) return;
@@ -10937,16 +10949,19 @@ static id<MTLRenderPipelineState> pso_new(MTLRenderPipelineDescriptor *d, NSStri
 #ifdef PSO4_BUILT
     if (par4_on() && (ps = par4_make(PAR_RENDER, pso4_desc(d), key))) return ps;
 #endif
-    id<MTLBinaryArchive> a = par_archive_for(g_dev, key);
-    if (a) {
-        d.binaryArchives = @[a];
-        NSError *why = nil;
-        ps = [g_dev newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:&why];
-        par_pre_note(ps != nil); par_lookup_note(PAR_RENDER, key, 1, ps != nil, why);
-        if (ps) { par_count(1); return ps; }
-        par_miss_note("miss", key, d);
-        par_stale(key);
-    } else { par_miss_note(atomic_load(&par_filling) ? "fill" : "nofile", key, d); par_lookup_note(PAR_RENDER, key, 0, 0, nil); }
+    do {
+        id<MTLBinaryArchive> a = par_archive_for(g_dev, key);
+        if (a) {
+            d.binaryArchives = @[a];
+            NSError *why = nil;
+            ps = [g_dev newRenderPipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:&why];
+            par_pre_note(ps != nil); par_lookup_note(PAR_RENDER, key, 1, ps != nil, why);
+            if (ps) { par_count(1); return ps; }
+            par_miss_note("miss", key, d);
+            d.binaryArchives = nil;
+            par_stale(key);
+        } else { par_miss_note(atomic_load(&par_filling) ? "fill" : "nofile", key, d); par_lookup_note(PAR_RENDER, key, 0, 0, nil); }
+    } while (par_retry_bundled(key));
     if (key && g_par_on) par_count(0);
     ps = [g_dev newRenderPipelineStateWithDescriptor:d error:e];
     if (ps) par_add(g_dev, key, d);
@@ -10974,16 +10989,18 @@ static id<MTLComputePipelineState> cs_new_(NvShader *cs, MTLComputePipelineDescr
         }
     }
 #endif
-    id<MTLBinaryArchive> a = par_archive_for(g_dev, key);
-    if (a) {
-        d.binaryArchives = @[a];
-        NSError *why = nil;
-        ps = [g_dev newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:&why];
-        par_pre_note(ps != nil); par_lookup_note(PAR_COMPUTE, key, 1, ps != nil, why);
-        if (ps) { atomic_fetch_add(par_last_pre?&g_compute_bundle_hits:&g_compute_device_hits,1); par_count(1); return ps; }
-        d.binaryArchives = nil;
-        par_stale(key);
-    } else par_lookup_note(PAR_COMPUTE, key, 0, 0, nil);
+    do {
+        id<MTLBinaryArchive> a = par_archive_for(g_dev, key);
+        if (a) {
+            d.binaryArchives = @[a];
+            NSError *why = nil;
+            ps = [g_dev newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:&why];
+            par_pre_note(ps != nil); par_lookup_note(PAR_COMPUTE, key, 1, ps != nil, why);
+            if (ps) { atomic_fetch_add(par_last_pre?&g_compute_bundle_hits:&g_compute_device_hits,1); par_count(1); return ps; }
+            d.binaryArchives = nil;
+            par_stale(key);
+        } else par_lookup_note(PAR_COMPUTE, key, 0, 0, nil);
+    } while (par_retry_bundled(key));
     atomic_fetch_add(&g_compute_misses,1);
     if (g_par_on) par_count(0);
     ps = [g_dev newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionNone reflection:nil error:e];
@@ -12504,6 +12521,8 @@ int mtl_pipeline_archive_tool(int argc, char **argv) {
     if (!(host && !strcmp(host, "1"))) { setenv("TOTK_SHADER_DEVICE_LIBS", "1", 1); setenv("TOTK_PIPELINE_ARCHIVE_BATCH", "1", 1); }
     setenv("TOTK_SHADER_SEED_IN_PLACE", "1", 1);
     setenv("TOTK_PIPELINE_PREBUILT", "0", 1); unsetenv("TOTK_PIPELINE_ARCHIVE");
+    const char *recheck = getenv("TOTK_PAR_RECHECK");
+    g_par_recheck = recheck && !strcmp(recheck, "1");
     mtl_init();
     par_open_dir(g_dev);
     if (!g_par_on) MDIE("pipeline-archive: the pipeline archive is off");
@@ -12512,8 +12531,6 @@ int mtl_pipeline_archive_tool(int argc, char **argv) {
         if (![NSFileManager.defaultManager isReadableFileAtPath:@(argv[i])]) MDIE("pipeline-archive: cannot read %s", argv[i]);
         [lists addObject:@(argv[i])];
     }
-    const char *recheck = getenv("TOTK_PAR_RECHECK");
-    g_par_recheck = recheck && !strcmp(recheck, "1");
 #ifdef PSO4_BUILT
     /* First the rows the memory saver keeps before the title, as warm_start picks them (the title list, and the other App
        lists' compute / mesh / tile-read rows, warm_kind_rows): those in a large Metal 4 file are compiled again into a small
@@ -12536,7 +12553,7 @@ int mtl_pipeline_archive_tool(int argc, char **argv) {
             warm_fill_archive(@[file], first); dispatch_semaphore_wait(first, DISPATCH_TIME_FOREVER);
             par4_flush(1, 0);
             g_par4_compact = 0;
-            MLOG("Metal 4 管线存档：标题前常驻的 %lu 行放进小文件（新编 %llu 条，%.1f s）", (unsigned long)rows.count,
+            MLOG("Metal 4 管线存档：处理标题前常驻的 %lu 行（新编 %llu 条，%.1f s）", (unsigned long)rows.count,
                  (unsigned long long)(atomic_load(&g_par4_written) - w0), (bp_now() - t0) / 1e9);
         }
     }
@@ -12558,9 +12575,13 @@ int mtl_pipeline_archive_tool(int argc, char **argv) {
     par_miss_summary("打包填存档，查找都在填充线程上，记作绘制时");
     // "libs": the folder the pipelines' libraries came from (shader_lib_prebuilt_path); packaging checks it is the App's
     NSString *libs = [shader_libs_dir() ?: @"" stringByReplacingOccurrencesOfString:@"\"" withString:@""];
-    printf("{\"render\": %llu, \"compute\": %llu, \"mesh\": %llu, \"kept\": %llu, \"failed\": %llu, \"seconds\": %.1f, \"write_failed\": %llu, \"arch\": \"%s\", \"libs\": \"%s\"}\n",
+    printf("{\"render\": %llu, \"compute\": %llu, \"mesh\": %llu, \"kept\": %llu, \"failed\": %llu, \"seconds\": %.1f, "
+           "\"write_failed\": %llu, \"arch\": \"%s\", \"libs\": \"%s\", \"archive_checked\": %llu, "
+           "\"archive_hits\": %llu, \"archive_unavailable\": %llu}\n",
            g_fill_last.render, g_fill_last.compute, g_fill_last.mesh, g_fill_last.have, g_fill_last.failed, g_fill_last.seconds, (unsigned long long)atomic_load(&g_par_write_failed),
-           g_dev.architecture.name.UTF8String ?: "", libs.UTF8String);
+           g_dev.architecture.name.UTF8String ?: "", libs.UTF8String,
+           (unsigned long long)g_par_archive_checked, (unsigned long long)g_par_archive_hits,
+           (unsigned long long)g_par_archive_unavailable);
     fflush(stdout);
     return atomic_load(&g_par_write_failed) || g_fill_last.failed ? 1 : 0;
 }

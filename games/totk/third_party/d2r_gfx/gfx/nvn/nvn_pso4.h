@@ -23,6 +23,9 @@
 // descriptions. Included by nvn_mtl.m after totk_pipeline_archive.h.
 #pragma once
 #ifdef PSO4_BUILT
+#include <arpa/inet.h>
+#include <libkern/OSByteOrder.h>
+#include <mach-o/fat.h>
 #define PAR4_PERIOD_MAX 2000
 #define PAR4_FLUSH_AFTER_S 10
 
@@ -59,22 +62,8 @@ static NSUInteger par4_name_count(NSString *name) {
     return 0;
 }
 
-/* The folder for this OS, GPU and key format, as par_open_identity does for the old one: another identity's is removed. */
 static int par4_open_identity(id<MTLDevice> dev) {
-    NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *stamp_path = [par4_dir() stringByAppendingPathComponent:@"identity.json"];
-    NSData *sd = [NSData dataWithContentsOfFile:stamp_path];
-    NSDictionary *stamp = sd ? [NSJSONSerialization JSONObjectWithData:sd options:0 error:nil] : nil;
-    if (!par_same_identity(stamp, par_identity(dev)) && [fm fileExistsAtPath:par4_dir()]) {
-        if (stamp) MLOG("Metal 4 管线存档：系统版本、GPU 或存档格式变了，删掉重建");
-        if (!par_pub_wipe(par4_dir(), par4_lock())) { MLOG("【红】Metal 4 管线存档：另一个进程正在写，这次不用"); return 0; }
-    }
-    [fm createDirectoryAtPath:par4_dir() withIntermediateDirectories:YES attributes:nil error:nil];
-    int lk = par_pub_lock(par4_lock(), LOCK_SH);
-    if (lk < 0) { MLOG("【红】Metal 4 管线存档：锁不了 %s（%s），这次不用", par4_lock().UTF8String, strerror(errno)); return 0; }
-    [[NSJSONSerialization dataWithJSONObject:par_identity(dev) options:NSJSONWritingSortedKeys error:nil] writeToFile:stamp_path atomically:YES];
-    par_pub_unlock(lk);
-    return 1;
+    return par_prepare_identity(dev, par4_dir(), par4_lock(), "Metal 4 管线存档");
 }
 /* After par_load_dir, before par_load_prebuilt (this Mac's own files win over the App's): the keys of the folder's files.
    A key also in an old file goes to the newer one. Returns how many files. */
@@ -100,12 +89,60 @@ static _Atomic uint64_t g_par4_hits, g_par4_built, g_par4_old_path, g_par4_writt
    (par4_open_all) before a draw needs one. nil: unreadable (its keys are forgotten, so their pipelines are compiled again
    into new files). */
 static NSMutableSet<NSString *> *g_par4_opening;   // g_par_mu
+static NSMutableSet<NSString *> *g_par4_unreadable;
 static pthread_cond_t g_par4_opened_cv = PTHREAD_COND_INITIALIZER;
+/* Metal can fault while opening truncated archives. Check the bounds of the slices in its universal container
+   before passing the file to the driver. */
+static BOOL par4_container_ok(NSString *path) {
+    FILE *file = fopen(path.fileSystemRepresentation, "rb");
+    if (!file) return NO;
+    struct fat_header header;
+    struct stat st;
+    BOOL good = !fstat(fileno(file), &st) && S_ISREG(st.st_mode) && fread(&header, sizeof header, 1, file) == 1;
+    if (good) {
+        uint32_t magic = ntohl(header.magic), count = ntohl(header.nfat_arch);
+        BOOL wide = magic == FAT_MAGIC_64;
+        size_t stride = wide ? sizeof(struct fat_arch_64) : sizeof(struct fat_arch);
+        uint64_t first = sizeof header + (uint64_t)count * stride, size = (uint64_t)st.st_size;
+        good = (magic == 0xcbfebabe || magic == FAT_MAGIC || wide) && count && count <= 64 && first < size;
+        for (uint32_t i = 0; good && i < count; i++) {
+            union { struct fat_arch narrow; struct fat_arch_64 wide; } slice;
+            if (fread(&slice, stride, 1, file) != 1) { good = NO; break; }
+            uint64_t offset = wide ? OSSwapBigToHostInt64(slice.wide.offset) : ntohl(slice.narrow.offset);
+            uint64_t bytes = wide ? OSSwapBigToHostInt64(slice.wide.size) : ntohl(slice.narrow.size);
+            good = bytes && offset >= first && offset <= size && bytes <= size - offset;
+        }
+    }
+    fclose(file);
+    return good;
+}
+
+static id<MTL4Archive> par4_read_file(id<MTLDevice> dev, NSString *path, NSString **reason) {
+    if (!par4_container_ok(path)) {
+        *reason = @"invalid or incomplete Metal archive";
+        return nil;
+    }
+    id<MTL4Archive> archive = nil;
+    arch_map_begin();
+    @try {
+        NSError *error = nil;
+        archive = [dev newArchiveWithURL:[NSURL fileURLWithPath:path] error:&error];
+        if (!archive) *reason = error.localizedDescription;
+    } @catch (NSException *exception) {
+        // Some malformed archives make Metal raise an exception before it returns an NSError.
+        *reason = exception.reason ?: exception.name;
+    } @finally {
+        arch_map_end();
+    }
+    return archive;
+}
+
 static id<MTL4Archive> par4_open_name(id<MTLDevice> dev, NSString *name) {
     pthread_mutex_lock(&g_par_mu);
     if (!g_par4_open) g_par4_open = [NSMutableDictionary dictionary];
     if (!g_par4_opening) g_par4_opening = [NSMutableSet set];
     while ([g_par4_opening containsObject:name]) pthread_cond_wait(&g_par4_opened_cv, &g_par_mu);
+    if ([g_par4_unreadable containsObject:name]) { pthread_mutex_unlock(&g_par_mu); return nil; }
     id<MTL4Archive> a = g_par4_open[name];
     int pre = [g_par_pre containsObject:name];
     NSString *path = a ? nil : pre ? [g_par_pre_base stringByAppendingFormat:@"%@.mtl4a", name]
@@ -114,7 +151,8 @@ static id<MTL4Archive> par4_open_name(id<MTLDevice> dev, NSString *name) {
     pthread_mutex_unlock(&g_par_mu);
     if (!path) return a;
     uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    NSError *e = nil; arch_map_begin(); id<MTL4Archive> opened = [dev newArchiveWithURL:[NSURL fileURLWithPath:path] error:&e]; arch_map_end();
+    NSString *reason = nil;
+    id<MTL4Archive> opened = par4_read_file(dev, path, &reason);
     uint64_t ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0;
     atomic_fetch_add(&g_par_opens, 1); atomic_fetch_add(&g_par_open_ns, ns);
     struct stat st; long long kb = stat(path.fileSystemRepresentation, &st) ? -1 : (long long)st.st_size / 1024;
@@ -122,9 +160,11 @@ static id<MTL4Archive> par4_open_name(id<MTLDevice> dev, NSString *name) {
     pthread_mutex_lock(&g_par_mu);
     if (opened) g_par4_open[name] = opened;
     else {
+        if (!g_par4_unreadable) g_par4_unreadable = [NSMutableSet set];
+        [g_par4_unreadable addObject:name];
         for (NSString *k in [g_par_where allKeysForObject:name]) { [g_par_have removeObject:k]; [g_par_where removeObjectForKey:k]; }
         if (pre) [g_par_pre removeObject:name];
-        if (atomic_fetch_add(&g_par4_failed, 1) < 4) MLOG("【红】Metal 4 管线存档：%s 打不开（%s），里面的管线重编", path.UTF8String, e.localizedDescription.UTF8String ?: "?");
+        if (atomic_fetch_add(&g_par4_failed, 1) < 4) MLOG("【红】Metal 4 管线存档：%s 打不开（%s），里面的管线重编", path.UTF8String, reason.UTF8String ?: "?");
     }
     [g_par4_opening removeObject:name]; pthread_cond_broadcast(&g_par4_opened_cv);
     pthread_mutex_unlock(&g_par_mu);

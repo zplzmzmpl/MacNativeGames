@@ -623,6 +623,11 @@ def compute_pipeline_archive(work, tree, lists, mode='full', *, warm=None, input
     reports=[json.loads(line) for line in log.read_text().splitlines() if line.startswith('{"render":')]
     if not reports:raise ValueError(f'pipeline archive exit {tool.returncode} without a completion report; see {log}')
     report=reports[-1]
+    if 'archive_checked' in report:
+        checked,hits=report['archive_checked'],report['archive_hits']
+        unavailable=report.get('archive_unavailable',0)
+        print(f'   pipeline archive: {hits}/{checked} existing keys accepted by Metal; '
+              f'{unavailable} existing keys without a descriptor check; see {log}',flush=True)
     check_archive_libraries(report,libraries)
     # A listed render row that cannot be built only misses the warm-up (it is built at its draw); every compute pipeline must be there (the index check below).
     if report['write_failed'] or report['compute']+report['kept']<len(rows) or (report['failed'] and not lists):
@@ -645,7 +650,9 @@ def compute_pipeline_archive(work, tree, lists, mode='full', *, warm=None, input
                       files=dict(sorted(digests.items())))
         return {'compute-manifest.json':(json.dumps(report,indent=2)+'\n').encode()}
 
-    build_helpers().mac_pipeline_files(cache/'pipelines',target,report['arch'],chain,validate=validate)
+    host=inputs.get('host') if inputs else None
+    build_helpers().mac_pipeline_files(cache/'pipelines',target,report['arch'],chain,validate=validate,
+                                      host_os=host['os'] if host and host['arch']==report['arch'] else None)
     return target
 
 MESH_KEY='m'                       # their archive keys ('m' + 40 hex; render keys are hex, compute keys 'c' + hex)

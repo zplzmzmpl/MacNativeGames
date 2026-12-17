@@ -32,8 +32,7 @@
 //   32         75.2 / 71.4   12.1 / 11.8    7,903 / 8,201 MB
 // Breath of the Wild 1.6.0 at 8 per file: 23.4 s first start (9,224 pipelines), 3.4 s second.
 // The key only finds the file: Metal checks the functions and state, so a wrong file is a miss, never a wrong pipeline.
-// On everywhere; TOTK_PIPELINE_ARCHIVE=0 turns it off. Valid for one OS version, GPU and translation chain
-// (pipelines/identity.json); otherwise the folder is removed (not while another process writes it: no archive that run). Included by nvn_mtl.m after MLOG and g_dev.
+// TOTK_PIPELINE_ARCHIVE=0 turns it off. OoT on Mac lets Metal check existing files across OS updates.
 #pragma once
 #import <Metal/Metal.h>
 #include <CommonCrypto/CommonDigest.h>
@@ -53,7 +52,7 @@ static NSMutableSet<NSString *> *g_par_have;                              // key
 static NSMutableDictionary<NSString *, NSString *> *g_par_where;          // key -> the file (name) holding it
 static NSMutableSet<NSString *> *g_par_pending;                           // keys in a batch not written yet
 static NSMutableDictionary<NSString *, id<MTLBinaryArchive>> *g_par_open; // opened files by name (kept: Metal keeps their memory anyway)
-static int g_par_on, g_par_valid;                                        // valid: files of this OS / GPU / chain exist
+static int g_par_on, g_par_valid;
 static _Atomic uint64_t g_par_written, g_par_write_failed, g_par_files, g_par_add_ns, g_par_flush_ns;
 static _Atomic int par_filling;                                          // the background fill (warm_fill_archive)
 /* Packaging (TOTK_PAR_RECHECK=1, mtl_pipeline_archive_tool): every listed pipeline is made against the archive, a key it has
@@ -66,6 +65,9 @@ static int g_par_recheck;
    a translator change gave about half the shaders new keys, the old keys' files stayed, 0 removed, and the device archive
    was compiled with them). */
 static NSMutableSet<NSString *> *g_par_used;
+static NSMutableSet<NSString *> *g_par_unchecked;   // keys indexed before packaging writes anything (g_par_mu)
+static uint64_t g_par_archive_checked, g_par_archive_hits, g_par_archive_unavailable;
+static BOOL g_par_os_changed;
 static _Atomic uint64_t g_par_stale;                                      // keys whose file missed their pipeline (par_stale)
 static __thread int par_write_in_place;                                  // the fill's and the start-up warm-up's thread: they write at once
 
@@ -110,19 +112,22 @@ static NSString *par_lock_file(void) { return [totk_rt_dir() stringByAppendingPa
 // 5 (2026-10-29): border and tile-read pipelines are keyed with their variant (nvn_mtl.m pso_archive_key); files of 4 held
 // some under the plain pipeline's key, which then missed in every session.
 #define PAR_SCHEMA 6   /* vertex fetches omit trailing lanes proven unused by the MSL */
-/* What the folder's files are good for: the key format, the GPU and the OS. Not the translation chain (2026-11-15, user:
-   "为什么要重建？这次必须重建吗？"): a new chain changes few shaders (v27 -> v28: 18 of 18,661 .metal files differ, the other
-   18,643 byte-identical), and every pipeline taken from a file is made with MTLPipelineOptionFailOnBinaryArchiveMiss, which
-   misses when its functions changed (par_stale writes it again). Throwing the folder away for the chain made the OOT iPad
-   build compile all ~19,700 pipelines twice, and a player's first start after an update compile everything again. */
 static NSDictionary *par_identity(id<MTLDevice> dev) {
     return @{@"schema": @PAR_SCHEMA, @"gpu": dev.name ?: @"?",
              @"os": NSProcessInfo.processInfo.operatingSystemVersionString ?: @"?"};
 }
-/* A stamp still carrying the chain (written before 2026-11-15) is the same identity when these three match. */
+/* The key schema and GPU must match before any archive is offered to Metal. A different macOS build can still
+   load some of the files. On OoT Mac, each lookup checks the current descriptor against Metal's archive API. */
 static BOOL par_same_identity(NSDictionary *stamp, NSDictionary *want) {
     if (![stamp isKindOfClass:NSDictionary.class]) return NO;
-    for (NSString *k in want) if (![stamp[k] isEqual:want[k]]) return NO;
+    for (NSString *k in want) {
+        if ([stamp[k] isEqual:want[k]]) continue;
+#if defined(GAME_OOT) && !TARGET_OS_IPHONE
+        if ([k isEqualToString:@"os"] && [stamp[k] isKindOfClass:NSString.class] &&
+            [stamp[k] length] && ![stamp[k] isEqual:@"?"] && ![want[k] isEqual:@"?"]) continue;
+#endif
+        return NO;
+    }
     return YES;
 }
 static NSString *par_hash(const void *bytes, size_t n) {
@@ -156,11 +161,15 @@ static int64_t par_total(void) {
    ignores them. Called under par_open_dir's once, after par_load_dir. Returns how many keys they added. */
 static NSString *g_par_pre_base;              // <seed>/pipelines-<arch>-
 static NSMutableSet<NSString *> *g_par_pre;   // their file names (g_par_mu)
+static NSMutableDictionary<NSString *, NSString *> *g_par_bundle_fallback;
 static _Atomic uint64_t g_par_pre_hit, g_par_pre_miss;
 static __thread int par_last_pre;             // par_archive_for's archive was one of them
-static NSString *par_pre_file(NSString *name) { return [g_par_pre_base stringByAppendingFormat:@"%@.metalarchive", name]; }
+static NSString *par_pre_file(NSString *name) {
+    return [g_par_pre_base stringByAppendingFormat:@"%@.metalarchive", [name substringFromIndex:4]];
+}
 static NSUInteger par_load_prebuilt(id<MTLDevice> dev) {
     g_par_pre = [NSMutableSet set];
+    g_par_bundle_fallback = nil;
     const char *off = getenv("TOTK_PIPELINE_PREBUILT"), *seed = getenv("TOTK_SHADER_SEED_DIR");
     NSString *arch = dev.architecture.name, *dir = seed && *seed ? @(seed) : nil;
 #if !TARGET_OS_IPHONE
@@ -188,6 +197,7 @@ static NSUInteger par_load_prebuilt(id<MTLDevice> dev) {
              [[stamp[@"chain"] description] UTF8String], [[stamp[@"arch"] description] UTF8String], PAR_SCHEMA, DMSH_CHAIN, arch.UTF8String);
         return 0;
     }
+    BOOL can_fall_back = g_par_os_changed && [stamp[@"os"] isEqual:par_identity(dev)[@"os"]];
     NSString *index = [NSString stringWithContentsOfFile:[base stringByAppendingString:@".tsv"] encoding:NSUTF8StringEncoding error:nil];
     NSUInteger n = 0, twice = 0; NSMutableSet<NSString *> *listed = [NSMutableSet set];
     for (NSString *line in [index componentsSeparatedByString:@"\n"]) {
@@ -199,49 +209,90 @@ static NSUInteger par_load_prebuilt(id<MTLDevice> dev) {
         if ([listed containsObject:c[0]]) { twice++; continue; }
         [listed addObject:c[0]];
         NSString *own = g_par_where[c[0]];
+        // The app and the mutable cache can contain different batches with the same basename.
+        NSString *name = [@"app:" stringByAppendingString:c[1]];
 #ifdef PSO4_BUILT
-        if (own && !(par4_name(c[1]) && !par4_name(own))) continue;   // the device's own file wins, but not an old file over a Metal 4 one (nvn_pso4.h)
-#else
-        if (own) continue;   // the device's own file wins
+        if (par4_name(c[1])) {
+            name = c[1];
+            if (own && !par4_name(own)) own = nil;   // prefer Metal 4 over a legacy device batch
+        }
 #endif
-        [g_par_have addObject:c[0]]; g_par_where[c[0]] = c[1]; [g_par_pre addObject:c[1]]; n++;
+        if (own) {
+            if (can_fall_back
+#ifdef PSO4_BUILT
+                && par4_name(own) == par4_name(name)
+#endif
+            ) {
+                if (!g_par_bundle_fallback) g_par_bundle_fallback = [NSMutableDictionary dictionary];
+                g_par_bundle_fallback[c[0]] = name;
+                [g_par_pre addObject:name];
+            }
+            continue;
+        }
+        [g_par_have addObject:c[0]]; g_par_where[c[0]] = name; [g_par_pre addObject:name]; n++;
     }
     if (twice) MLOG("【红】管线存档：App 带的索引里有 %lu 个键重复（每个键应只对应一个文件；用的是先列的那个，可能是旧的），重新打包", (unsigned long)twice);
     g_par_pre_base = [base stringByAppendingString:@"-"];
     return n;
 }
-/* The folder for this OS version, GPU and chain: another identity's folder is removed (par_pub_wipe), identity.json is
-   written under the shared lock (a start cleaning the folder must not take the stamp's temp file). 0: the archive stays
-   off this run (another process of the app writes the folder for another identity, or the lock cannot be taken). */
-static int par_open_identity(id<MTLDevice> dev) {
+
+/* An old device batch still gets the first lookup. If it fails, try the app's batch for this OS before compiling. */
+static BOOL par_retry_bundled(NSString *key) {
+    if (!key || !g_par_bundle_fallback) return NO;
+    pthread_mutex_lock(&g_par_mu);
+    NSString *name = g_par_bundle_fallback[key];
+    BOOL retry = name && !g_par_where[key] && [g_par_pre containsObject:name];
+    if (retry) {
+        [g_par_bundle_fallback removeObjectForKey:key];
+        [g_par_have addObject:key];
+        g_par_where[key] = name;
+    }
+    pthread_mutex_unlock(&g_par_mu);
+    return retry;
+}
+/* The stamp is written under the same lock as archive publication so cleanup leaves its temporary file alone. */
+static int par_prepare_identity(id<MTLDevice> dev, NSString *dir, NSString *lock, const char *label) {
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *stamp_path = [par_dir() stringByAppendingPathComponent:@"identity.json"];
+    NSString *stamp_path = [dir stringByAppendingPathComponent:@"identity.json"];
     NSData *sd = [NSData dataWithContentsOfFile:stamp_path];
     NSDictionary *stamp = sd ? [NSJSONSerialization JSONObjectWithData:sd options:0 error:nil] : nil;
-    [fm removeItemAtPath:[totk_rt_dir() stringByAppendingPathComponent:@"pipelines.metalarchive"] error:nil];   // layouts of earlier tests
-    [fm removeItemAtPath:[totk_rt_dir() stringByAppendingPathComponent:@"pipelines.json"] error:nil];
-    if (par_same_identity(stamp, par_identity(dev)) && stamp[@"chain"] && ![stamp[@"chain"] isEqual:@DMSH_CHAIN])
-        MLOG("管线存档：翻译链 %s → %s，存档保留；着色器变了的管线逐条重编", [[stamp[@"chain"] description] UTF8String], DMSH_CHAIN);
-    if (!par_same_identity(stamp, par_identity(dev)) && [fm fileExistsAtPath:par_dir()]) {
-        if (stamp) MLOG("管线存档：系统版本、GPU 或存档格式变了，删掉重建（翻译链变了不删：着色器变了的管线取存档时 Metal 认不出，逐条重编）");
-        if (!par_pub_wipe(par_dir(), par_lock_file())) {   // totk_pipeline_archive_publish.h
-            MLOG("【红】[pipeline-archive] another process of the app is writing %s for another system, GPU or chain: no archive this run", par_dir().UTF8String);
+    NSDictionary *want = par_identity(dev);
+    if (par_same_identity(stamp, want)) {
+        if (![stamp[@"os"] isEqual:want[@"os"]]) {
+            g_par_os_changed = YES;
+            MLOG("%s：系统 %s → %s，保留旧文件，由 Metal 逐条验证",
+                 label, [stamp[@"os"] UTF8String], [want[@"os"] UTF8String]);
+            // The directory can still hold unchecked files after warming a subset or cancelling an update.
+            return 1;
+        }
+        if (stamp[@"chain"] && ![stamp[@"chain"] isEqual:@DMSH_CHAIN])
+            MLOG("%s：翻译链 %s → %s，存档保留", label, [[stamp[@"chain"] description] UTF8String], DMSH_CHAIN);
+    } else if ([fm fileExistsAtPath:dir]) {
+        MLOG("%s：存档标记不匹配，重建 %s", label, dir.UTF8String);
+        if (!par_pub_wipe(dir, lock)) {
+            MLOG("【红】[pipeline-archive] cannot reset %s: no archive this run", dir.UTF8String);
             return 0;
         }
     }
-    [fm createDirectoryAtPath:par_dir() withIntermediateDirectories:YES attributes:nil error:nil];
-    int lk = par_pub_lock(par_lock_file(), LOCK_SH);
-    if (lk < 0) {   // nothing is written to the folder without the lock
-        MLOG("【红】[pipeline-archive] cannot lock %s (%s): no archive this run", par_lock_file().UTF8String, strerror(errno));
+    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    int lk = par_pub_lock(lock, LOCK_SH);
+    if (lk < 0) {
+        MLOG("【红】[pipeline-archive] cannot lock %s (%s): no archive this run", lock.UTF8String, strerror(errno));
         return 0;
     }
-    NSMutableDictionary *written = [par_identity(dev) mutableCopy];
-    written[@"chain"] = @DMSH_CHAIN;   // for the log line above only; par_same_identity does not compare it
+    NSMutableDictionary *written = [want mutableCopy];
+    written[@"chain"] = @DMSH_CHAIN;
     [[NSJSONSerialization dataWithJSONObject:written options:NSJSONWritingSortedKeys error:nil] writeToFile:stamp_path atomically:YES];
     par_pub_unlock(lk);
     return 1;
 }
-// Once: the folder of this OS version, GPU and chain, and the keys it has files for.
+static int par_open_identity(id<MTLDevice> dev) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm removeItemAtPath:[totk_rt_dir() stringByAppendingPathComponent:@"pipelines.metalarchive"] error:nil];   // layouts of earlier tests
+    [fm removeItemAtPath:[totk_rt_dir() stringByAppendingPathComponent:@"pipelines.json"] error:nil];
+    return par_prepare_identity(dev, par_dir(), par_lock_file(), "管线存档");
+}
+
 static void par_open_dir(id<MTLDevice> dev) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -255,6 +306,7 @@ static void par_open_dir(id<MTLDevice> dev) {
         uint64_t bytes4 = 0; NSUInteger files4 = par4_load_dir(dev, &bytes4);   // after the old files: a key in both is the Metal 4 file's
         if (files4) MLOG("Metal 4 管线存档：本机 %lu 个文件（共 %.1f MB）", (unsigned long)files4, bytes4 / 1048576.0);
 #endif
+        if (g_par_recheck && g_par_have.count) g_par_unchecked = [g_par_have mutableCopy];
         uint64_t own = g_par_have.count, pre = par_load_prebuilt(dev);
         g_par_on = 1; g_par_valid = g_par_have.count > 0;
 #ifdef PSO4_BUILT
@@ -439,7 +491,9 @@ static void par_write(id<MTLDevice> dev, NSString *key, id desc) {
 static void par_stale(NSString *key) {
     if (!key) return;
     pthread_mutex_lock(&g_par_mu);
-    if ([g_par_have containsObject:key] && ![g_par_pending containsObject:key]) {
+    NSString *name = g_par_where[key];
+    BOOL now_prebuilt = name && [g_par_pre containsObject:name];
+    if (now_prebuilt == (par_last_pre != 0) && [g_par_have containsObject:key] && ![g_par_pending containsObject:key]) {
         [g_par_have removeObject:key]; [g_par_where removeObjectForKey:key]; atomic_fetch_add(&g_par_stale, 1);
     }
     pthread_mutex_unlock(&g_par_mu);

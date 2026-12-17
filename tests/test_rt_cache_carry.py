@@ -91,8 +91,15 @@ class CarryOver(unittest.TestCase):
             archive = self.folder(name) / 'pipelines-mtl4'
             archive.mkdir()
             (archive / 'render.mtl4a').write_text(name)
-            (archive / 'render.keys').write_text('pipeline-key')
-            os.utime(archive, (time.time() - age, time.time() - age))
+            keys = archive / 'render.keys'
+            keys.write_text('pipeline-key')
+            os.utime(keys, (time.time() - age, time.time() - age))
+        for name in ('rt-stamped', 'rt-partial'):
+            folder = self.folder(name) / 'pipelines-mtl4'
+            folder.mkdir()
+            (folder / 'identity.json').write_text('{}')
+        (folder / 'unpublished.keys').write_text('pipeline-key')
+        (self.cache / 'rt-old/pipelines-mtl4/identity.json').write_text('{}')
         recent = self.cache / 'rt-recent/pipelines-mtl4'
         identity = recent.stat().st_ino
         own = self.folder('rt-new')

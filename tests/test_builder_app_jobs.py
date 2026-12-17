@@ -191,7 +191,8 @@ class Run(unittest.TestCase):
         self.assertTrue(Path(done['log']).is_file())
 
     def test_metal_failure_names_its_log_in_a_work_folder_with_spaces(self):
-        self.request['work_root'] = str(self.dir / 'work folder.log' / 'OoT')
+        self.request['work_root'] = str(self.dir / 'work folder.log copy' / 'OoT')
+        (self.dir / 'work folder.log').write_text('unrelated log')
         self.script.write_text(textwrap.dedent('''
             from pathlib import Path
             import sys
@@ -206,8 +207,9 @@ class Run(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('2 compute pipelines', failure['message'])
         self.assertEqual(Path(failure['step_log']).read_text(), 'Metal compiler diagnostic')
-        see = 'shader list resolve wrote no output; see ~/work folder/logs/resolve.log'
-        self.assertEqual(build_job._FAILURE_LOG.search(see)[1], '~/work folder/logs/resolve.log')
+        self.assertEqual(build_job.failure_log(f'shader list resolve wrote no output; see {failure["step_log"]}'),
+                         failure['step_log'])
+        self.assertIsNone(build_job.failure_log(f'full output: {self.dir}/missing.log'))
 
     def test_a_cancel_stops_the_build_group(self):
         (self.dir / 'work/oot').mkdir(parents=True)

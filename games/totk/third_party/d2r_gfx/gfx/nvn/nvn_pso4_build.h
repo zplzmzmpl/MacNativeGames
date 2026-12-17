@@ -150,23 +150,24 @@ static id par4_make(int kind, id desc4, NSString *key) {
     int old = 0; id ps = nil;
     /* packaging's pass over the rows kept before the title (g_par4_compact): a key in a large file is compiled again into
        the small file this pass writes */
-    int compact = g_par4_compact && key && !par4_in_small_file(key);
+    int compact = g_par4_compact && key && !g_par_os_changed && !par4_in_small_file(key);
     if (compact) { pthread_mutex_lock(&g_par_mu); if (!g_par_used) g_par_used = [NSMutableSet set]; [g_par_used addObject:key]; pthread_mutex_unlock(&g_par_mu); }
-    id<MTL4Archive> a = key && !compact ? par4_archive_for(g_dev, key, &old) : nil;
-    /* A key only an old file holds (this Mac's own files from before 2026-11-17, or an App packaged before) is compiled
-       through Metal 4 once and captured: the old file would otherwise be opened at every start that needs it (100-360 ms
-       each from a USB drive, under the replay lock), the new one is a few large files opened once. */
-    if (old) atomic_fetch_add(&g_par4_migrated, 1);
-    if (a) {
-        NSError *why = nil;
-        ps = kind == PAR_RENDER ? (id)[a newRenderPipelineStateWithDescriptor:desc4 error:&why] : (id)[a newComputePipelineStateWithDescriptor:desc4 error:&why];
-        par_pre_note(ps != nil); par_lookup_note(kind, key, 1, ps != nil, why);
-        if (ps) {
-            atomic_fetch_add(&g_par4_hits, 1); par_count(1);
-            return ps;
-        }
-        par_stale(key);
-    } else if (key) par_lookup_note(kind, key, 0, 0, nil);
+    do {
+        id<MTL4Archive> a = key && !compact ? par4_archive_for(g_dev, key, &old) : nil;
+        if (old && g_par_os_changed) return nil;   // let the legacy reader check both of its candidates
+        /* A legacy file normally migrates to Metal 4 once so the game can open fewer files during warm-up. */
+        if (old) atomic_fetch_add(&g_par4_migrated, 1);
+        if (a) {
+            NSError *why = nil;
+            ps = kind == PAR_RENDER ? (id)[a newRenderPipelineStateWithDescriptor:desc4 error:&why] : (id)[a newComputePipelineStateWithDescriptor:desc4 error:&why];
+            par_pre_note(ps != nil); par_lookup_note(kind, key, 1, ps != nil, why);
+            if (ps) {
+                atomic_fetch_add(&g_par4_hits, 1); par_count(1);
+                return ps;
+            }
+            par_stale(key);
+        } else if (key) par_lookup_note(kind, key, 0, 0, nil);
+    } while (par_retry_bundled(key));
     if (key && g_par_on) par_count(0);
     uint64_t fid = key ? fn4_id(kind == PAR_RENDER ? ((MTL4RenderPipelineDescriptor *)desc4).vertexFunctionDescriptor
                                                    : ((MTL4ComputePipelineDescriptor *)desc4).computeFunctionDescriptor) : 0;

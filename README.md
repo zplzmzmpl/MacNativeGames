@@ -50,6 +50,8 @@ ShaderData 种子和 Metal 库分片的复用数、重写数及耗时也分别�
 
 Metal 编译选项相同时，升级编译器会保留通过源文件和库校验的产物，只补编缺失或损坏的库。所用编译器记录在库目录的 `compiler.txt`，仅版本变化可沿用 ShaderData 签名。
 
+macOS 版本或构建号变化后，GPU 和归档格式匹配的管线存档会交给 Metal 核对。命中的管线继续使用，缺失或校验失败的管线重新编译。工作目录的 `logs/compute-pipelines.log` 记录旧条目中交给 Metal 检查描述符的数量（`archive_checked`）、命中数（`archive_hits`）和未检查描述符的数量（`archive_unavailable`），同一条目只统计首次处理。
+
 [中文安装和排错文档](games/oot/docs/install.zh-CN.md) · [游戏功能与设置](games/oot/README.md) · [构建本机 Launcher](#构建本机版-launcher)
 
 ## 构建本机版 Launcher

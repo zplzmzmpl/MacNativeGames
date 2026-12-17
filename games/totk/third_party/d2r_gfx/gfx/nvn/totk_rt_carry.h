@@ -36,6 +36,22 @@ __attribute__((unused)) static NSArray<NSString *> *totk_rt_siblings(NSString *d
     return out;
 }
 
+/* Opening a cache refreshes identity.json even if it never published a batch. Use the date of its last complete pair. */
+static NSDate *totk_rt_metal4_date(NSString *folder, NSFileManager *fm) {
+    NSDate *latest = nil;
+    for (NSString *name in [fm contentsOfDirectoryAtPath:folder error:nil] ?: @[]) {
+        if (![name.pathExtension isEqualToString:@"keys"]) continue;
+        NSDictionary *keys = [fm attributesOfItemAtPath:[folder stringByAppendingPathComponent:name] error:nil];
+        if (![keys.fileType isEqualToString:NSFileTypeRegular] || !keys.fileSize) continue;
+        NSString *archive = [name.stringByDeletingPathExtension stringByAppendingPathExtension:@"mtl4a"];
+        NSDictionary *info = [fm attributesOfItemAtPath:[folder stringByAppendingPathComponent:archive] error:nil];
+        if (![info.fileType isEqualToString:NSFileTypeRegular] || !info.fileSize) continue;
+        NSDate *when = keys.fileModificationDate;
+        if (when && (!latest || [when compare:latest] == NSOrderedDescending)) latest = when;
+    }
+    return latest;
+}
+
 /* A device cache takes each missing archive and collected list from the newest sibling copy.
    A same-volume rename keeps the archive files and their indexes together. */
 static NSArray<NSString *> *totk_rt_carry_over(NSString *dir) {
@@ -50,7 +66,8 @@ static NSArray<NSString *> *totk_rt_carry_over(NSString *dir) {
         for (NSString *name in [fm contentsOfDirectoryAtPath:parent.length ? parent : @"." error:nil] ?: @[]) {
             if (![name hasPrefix:@"rt-"] || [name isEqualToString:own]) continue;
             NSString *from = [[parent stringByAppendingPathComponent:name] stringByAppendingPathComponent:item];
-            NSDate *when = [fm attributesOfItemAtPath:from error:nil].fileModificationDate;
+            NSDate *when = [item isEqualToString:@"pipelines-mtl4"] ? totk_rt_metal4_date(from, fm)
+                : [fm attributesOfItemAtPath:from error:nil].fileModificationDate;
             if (when && (!latest || [when compare:latest] == NSOrderedDescending)) { best = from; latest = when; }
         }
         if (best && renamex_np(best.fileSystemRepresentation, target.fileSystemRepresentation, RENAME_EXCL) == 0)

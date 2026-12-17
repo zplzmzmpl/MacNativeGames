@@ -191,15 +191,17 @@ static id<MTLRenderPipelineState> mtk_build(NvShader *ts,NvShader *ms,NvShader *
         NSString *text=[NSString stringWithFormat:@"// mesh %s fragment %s task %s variant %llu pack %d\n%@\n//==== fragment\n%@",ms->key,fs?fs->key:"-",ts?ts->key:"-",(unsigned long long)key->variant,pack,msrc,fsrc];
         [text writeToFile:[dump stringByAppendingFormat:@"/%@.metal",akey] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     }
-    id<MTLBinaryArchive> a=akey?par_archive_for(g_dev,akey):nil;
-    if(a){
-        m.binaryArchives=@[a];
-        NSError *why=nil;
-        id<MTLRenderPipelineState> ps=[g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:&why];
-        par_pre_note(ps!=nil);m.binaryArchives=nil;par_lookup_note(PAR_MESH,akey,1,ps!=nil,why);
-        if(ps){par_count(1);atomic_fetch_add(&g_mtk_archive_hits,1);if(from_archive)*from_archive=1;return ps;}
-        par_stale(akey);   // its file holds another description: written again (totk_pipeline_archive.h)
-    }else par_lookup_note(PAR_MESH,akey,0,0,nil);
+    do {
+        id<MTLBinaryArchive> a=akey?par_archive_for(g_dev,akey):nil;
+        if(a){
+            m.binaryArchives=@[a];
+            NSError *why=nil;
+            id<MTLRenderPipelineState> ps=[g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:&why];
+            par_pre_note(ps!=nil);m.binaryArchives=nil;par_lookup_note(PAR_MESH,akey,1,ps!=nil,why);
+            if(ps){par_count(1);atomic_fetch_add(&g_mtk_archive_hits,1);if(from_archive)*from_archive=1;return ps;}
+            par_stale(akey);
+        }else par_lookup_note(PAR_MESH,akey,0,0,nil);
+    } while (par_retry_bundled(akey));
     /* nvn_mesh_ahead.inc: the background is compiling this very pipeline (the game set its program earlier): wait for it and
        take what it made, instead of compiling it a second time side by side (2026-11-30: one drawn while its ahead build
        was running, 320 ms here). Not on the ahead threads themselves. */

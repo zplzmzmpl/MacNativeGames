@@ -78,7 +78,7 @@ class ArchiveLists(unittest.TestCase):
                                  'write_failed': 0, 'arch': ARCH, 'libs': (env or {}).get('TOTK_SHADER_LIBS_DIR', '')}) + '\n')
         return types.SimpleNamespace(returncode=0)
 
-    def fake_files(self, source, target, arch, chain, *, validate):
+    def fake_files(self, source, target, arch, chain, *, validate, host_os=None):
         target.mkdir(parents=True, exist_ok=True)
         ids = ['c' + __import__('hashlib').sha256(row[2:].encode()).hexdigest()[:40] for row in COMPUTE]
         ids += [f'm{n:040x}' for n in range(self.mesh_archived)]   # mesh keys: 'm' + 40 hex (mtk_archive_key)
